@@ -1,29 +1,12 @@
 #!/usr/bin/env node
-/**
- * scripts/qa-floorhold-probe-cost.mjs — what does an unrationed adjacent-cell
- * probe actually cost?
- *
- * The display-floor hold borrows a floor from the eight cells adjacent to a
- * contact's own when that one is cold (`neighborFloorM`). An early draft
- * rationed those probes with a global per-tick budget and a fairness queue,
- * which produced two starvation defects in a row. This measures the thing the
- * scheduler was protecting, so the decision to delete it is a number rather
- * than an opinion.
- *
- * A probe is eight synchronous `Map` reads against the shared floor cache — no
- * fetch, no `sampleHeight`, nothing async. Every DEM request is driven by
- * `warmGroundFloor` from the poll loop instead, already bounded there by
- * DISPLAY_CORRIDOR_CELL_BUDGET and the resolver's single-flight chain.
- *
- *   node scripts/qa-floorhold-probe-cost.mjs
- */
+
 import {
   neighborFloorM, reportMeshFloorCell, setMeshFloorPreferred, _clearMeshFloorCellsForTest,
 } from '../src/data/groundFloor.js';
 
-const CONTACTS = 200;   // a dense airport view, every contact probing at once
-const TICK_MS = 80;     // the fleet dead-reckoning cadence
-const THROTTLE_MS = 500; // NEIGHBOR_FLOOR_PROBE_MS
+const CONTACTS = 200;
+const TICK_MS = 80;
+const THROTTLE_MS = 500;
 
 setMeshFloorPreferred(true);
 for (const [label, warm] of [
@@ -38,13 +21,13 @@ for (const [label, warm] of [
     if (warm) {
       for (let dLat = -1; dLat <= 1; dLat += 1) {
         for (let dLon = -1; dLon <= 1; dLon += 1) {
-          if (dLat === 0 && dLon === 0) continue; // the contact's OWN cell stays cold
+          if (dLat === 0 && dLon === 0) continue;
           reportMeshFloorCell(cell.lat + dLat * 0.001, cell.lon + dLon * 0.001, 100 + i);
         }
       }
     }
   }
-  for (let w = 0; w < 200; w += 1) for (const c of cells) neighborFloorM(c); // settle the JIT
+  for (let w = 0; w < 200; w += 1) for (const c of cells) neighborFloorM(c);
   const runs = [];
   for (let r = 0; r < 60; r += 1) {
     const t0 = process.hrtime.bigint();

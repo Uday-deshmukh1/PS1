@@ -28,13 +28,6 @@ function emitterCategory(value) {
   return categories[category] || 0;
 }
 
-/**
- * Convert one adsb.lol v2 aircraft record into the OpenSky state-vector shape
- * consumed by the existing Flights renderer.
- * @param {object} aircraft adsb.lol aircraft record.
- * @param {number} nowSeconds Feed response time in epoch seconds.
- * @returns {Array|null} OpenSky-compatible state vector, or null when invalid.
- */
 export function normalizeAdsbLolAircraftState(aircraft, nowSeconds) {
   const hex = String(aircraft?.hex || '').trim().toLowerCase();
   const latitude = finiteNumber(aircraft?.lat);
@@ -72,12 +65,6 @@ export function normalizeAdsbLolAircraftState(aircraft, nowSeconds) {
   ];
 }
 
-/**
- * Normalize an adsb.lol point response to an OpenSky-compatible response.
- * Invalid rows and positionless contacts are intentionally excluded.
- * @param {object} payload adsb.lol v2 response.
- * @returns {{time:number,states:Array[]}}
- */
 export function normalizeAdsbLolPointResponse(payload) {
   const responseNow = finiteNumber(payload?.now);
   const nowSeconds = responseNow === null

@@ -1,20 +1,10 @@
 import * as Cesium from 'cesium';
 import { viewportBias, placesNearViewRecovery } from './annotations/annotationResolver.js';
 
-/**
- * Points of Interest per city.
- * Each city has 5 POIs; the first is the default fly-to landmark.
- *
- * Field reference:
- *   alt     — RANGE (distance from target in meters), NOT absolute altitude
- *   heading — optimal camera heading in degrees (0=N, 90=E, 180=S, 270=W)
- *   pitch   — camera tilt in degrees (negative = looking down)
- *   buildingHeight — estimated height of landmark center above ground (meters)
- */
 export const CITY_POIS = {
   austin: {
     name: 'Austin',
-    groundElevation: 150, // meters above WGS84 ellipsoid
+    groundElevation: 150,
     viewBounds: { southwest: { lat: 30.10, lng: -97.95 }, northeast: { lat: 30.52, lng: -97.55 } },
     pois: [
       { name: 'Texas State Capitol', lat: 30.2747, lon: -97.7403, alt: 550, pitch: -28, heading: 180, buildingHeight: 35 },
@@ -119,25 +109,12 @@ export const CITY_POIS = {
   },
 };
 
-/**
- * Absolute full-earth camera preset for the zoom_to_globe voice tool. The height
- * must stay inside the app's 'global' view-scale band (>12,000 km — classifyViewScale
- * in gevActions.js) so downstream context/screenshot policy treats it as a globe view,
- * and under the fly_to_location rangeM ceiling (20,000 km).
- */
 export const GLOBE_VIEW = Object.freeze({
   heightM: 18000000,
   pitchDeg: -90,
   durationS: 2.8,
 });
 
-/**
- * Fly straight out to the full-earth globe view, keeping the current sub-camera
- * point centered so the user's continent stays in front of them.
- * @param {Cesium.Viewer} viewer
- * @param {{duration?: number, onComplete?: Function, onCancel?: Function}} options
- * @returns {{latitude: number, longitude: number, heightM: number}}
- */
 export function flyToGlobeView(viewer, options = {}) {
   const carto = viewer.camera.positionCartographic;
   const longitude = Cesium.Math.toDegrees(carto.longitude);
@@ -152,19 +129,13 @@ export function flyToGlobeView(viewer, options = {}) {
     },
     duration: finitePositive(options.duration) || GLOBE_VIEW.durationS,
     endTransform: Cesium.Matrix4.IDENTITY,
-    // Cesium's Camera.flyTo reads `complete`/`cancel`. `onComplete`/`onCancel`
-    // are this module's OWN option names and are silently ignored by Cesium —
-    // spelling them through to flyTo meant the reset never resolved on the
-    // flight's own events and every caller fell back to its watchdog timeout.
+
     complete: options.onComplete,
     cancel: options.onCancel,
   });
   return { latitude, longitude, heightM: GLOBE_VIEW.heightM };
 }
 
-/**
- * Flat list of locations for backward compatibility.
- */
 export const LOCATIONS = Object.entries(CITY_POIS).map(([id, city]) => ({
   id,
   name: city.name,
@@ -172,22 +143,6 @@ export const LOCATIONS = Object.entries(CITY_POIS).map(([id, city]) => ({
   lon: city.pois[0].lon,
 }));
 
-/**
- * Fly the camera to a landmark using lookAt-based targeting.
- * Guarantees the target is centered in viewport via flyToBoundingSphere + lookAt.
- *
- * @param {Cesium.Viewer} viewer
- * @param {number} lat - Latitude in degrees
- * @param {number} lon - Longitude in degrees
- * @param {object} options
- * @param {number} options.range - Distance from target in meters (default 500)
- * @param {number} options.pitch - Camera tilt in degrees, negative = down (default -30)
- * @param {number} options.heading - Camera heading in degrees (default 0)
- * @param {number} options.buildingHeight - Estimated landmark center height above ground (default 30)
- * @param {number} options.groundElevation - Fallback ground elevation when terrain isn't loaded (default 0)
- * @param {number} options.duration - Flight duration in seconds (default 3.0)
- * @returns {{ targetPosition: Cesium.Cartesian3 }} The computed target for orbit use
- */
 export function flyToLandmark(viewer, lat, lon, options = {}) {
   const {
     range = 500,
@@ -202,12 +157,9 @@ export function flyToLandmark(viewer, lat, lon, options = {}) {
     buildingBounds = null,
   } = options;
 
-  // Sample terrain height (sync — uses loaded tiles; 0 if globe/terrain not ready)
   const targetCartographic = Cesium.Cartographic.fromDegrees(lon, lat);
   const sampledHeight = viewer.scene.globe?.getHeight(targetCartographic);
 
-  // Use sampled height if available, otherwise fall back to pre-baked city ground elevation.
-  // Google 3D Tiles don't populate globe terrain, so first fly-to always gets the fallback.
   const terrainHeight = (sampledHeight != null && sampledHeight > 0) ? sampledHeight : groundElevation;
 
   const bounds = normalizeBuildingBounds(buildingBounds);
@@ -225,10 +177,9 @@ export function flyToLandmark(viewer, lat, lon, options = {}) {
   );
 
   if (typeof onStart === 'function') {
-    try { onStart(); } catch { /* no-op */ }
+    try { onStart(); } catch {             }
   }
 
-  // Fly to target, then lock with lookAt for guaranteed centering
   viewer.camera.flyToBoundingSphere(
     new Cesium.BoundingSphere(targetPosition, boundingRadius),
     {
@@ -238,12 +189,12 @@ export function flyToLandmark(viewer, lat, lon, options = {}) {
         viewer.camera.lookAt(targetPosition, hpr);
         viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
         if (typeof onComplete === 'function') {
-          try { onComplete(); } catch { /* no-op */ }
+          try { onComplete(); } catch {             }
         }
       },
       cancel: () => {
         if (typeof onCancel === 'function') {
-          try { onCancel(); } catch { /* no-op */ }
+          try { onCancel(); } catch {             }
         }
       },
     }
@@ -257,10 +208,6 @@ export function flyToLandmark(viewer, lat, lon, options = {}) {
   };
 }
 
-/**
- * Fly to a preset location by ID (uses the first POI as default).
- * Returns target position for orbit controller.
- */
 export function flyToPresetLocation(viewer, locationId, options = {}) {
   const city = CITY_POIS[locationId];
   if (!city) return null;
@@ -285,10 +232,6 @@ export function flyToPresetLocation(viewer, locationId, options = {}) {
   });
 }
 
-/**
- * Fly to a specific POI within a city.
- * Returns target position for orbit controller.
- */
 export function flyToPOI(viewer, cityId, poiIndex, options = {}) {
   const city = CITY_POIS[cityId];
   if (!city || !city.pois[poiIndex]) return null;
@@ -305,7 +248,7 @@ export function flyToPOI(viewer, cityId, poiIndex, options = {}) {
 }
 
 const POI_STOPWORDS = new Set(['the', 'a', 'an', 'at', 'of', 'in', 'on', 'to']);
-/** Significant lowercased word set of a name (punctuation stripped, stopwords dropped). */
+
 function poiNameTokens(s) {
   return new Set(
     String(s || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/)
@@ -313,16 +256,6 @@ function poiNameTokens(s) {
   );
 }
 
-/**
- * Find a curated preset POI whose name the query fully names, so a voice "fly to the Texas State
- * Capitol" reuses its hand-tuned camera pose (same framing as the LOCATIONS-panel button) instead
- * of generic geocode framing. Match is order-free word-set CONTAINMENT (the POI name's words must
- * all appear in the query — so "Frost Bank Tower" matches "frost tower bank", and extra words like
- * a trailing city are fine), and the POI name must be ≥2 words so a single shared token ("Texas",
- * "Tower") can't grab the wrong landmark. Returns { cityId, index } or null.
- * @param {string} query
- * @returns {{cityId: string, index: number} | null}
- */
 export function findPoiByName(query) {
   const q = poiNameTokens(query);
   if (q.size === 0) return null;
@@ -330,7 +263,7 @@ export function findPoiByName(query) {
   for (const [cityId, city] of Object.entries(CITY_POIS)) {
     city.pois.forEach((poi, index) => {
       const name = poiNameTokens(poi.name);
-      if (name.size < 2) return; // single-word POI names are too ambiguous to match loosely
+      if (name.size < 2) return;
       const fullyNamed = [...name].every((w) => q.has(w));
       if (fullyNamed && (!best || name.size > best.size)) best = { cityId, index, size: name.size };
     });
@@ -338,14 +271,8 @@ export function findPoiByName(query) {
   return best ? { cityId: best.cityId, index: best.index } : null;
 }
 
-/** Distinguishes an authority veto from a genuine not-found result. */
 export const CANCELLED_SEARCH = Object.freeze({ cancelled: true });
 
-/**
- * Geocode a place name using Google Geocoding API, then fly there at a scale
- * appropriate to the request. Countries and cities use their viewport by
- * default; precise landmarks/buildings use close landmark framing.
- */
 export async function searchAndFlyTo(viewer, query, options = {}) {
   const apiKey = window.__GOOGLE_MAPS_API_KEY__ || import.meta.env.GOOGLE_MAPS_API_KEY;
   if (!apiKey) throw new Error('No Google Maps API key available for geocoding');
@@ -353,9 +280,6 @@ export async function searchAndFlyTo(viewer, query, options = {}) {
   const beforeFly = typeof options.beforeFly === 'function' ? options.beforeFly : null;
   const mayFly = () => beforeFly === null || beforeFly() !== false;
 
-  // Viewport-biased geocode — the same bias annotationResolver's geocodePlace uses:
-  // "Sixth Street" spoken over Austin must prefer the Sixth Street on screen, not a
-  // same-named road in another city (or the wrong end of town — the W 6th vs E 6th bug).
   let url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(query)}&key=${apiKey}`;
   const bias = viewportBias(viewer);
   if (bias) url += `&bounds=${bias}`;
@@ -369,9 +293,6 @@ export async function searchAndFlyTo(viewer, query, options = {}) {
   let types = result?.types || [];
   let viewport = result ? (result.geometry.bounds || result.geometry.viewport) : null;
 
-  // Places-near-view recovery (annotationResolver's twin): a missed geocode, or one
-  // that landed implausibly far from the view centre, snaps back to a view-biased
-  // Places hit within the trust bound — "the Capitol" means the one on screen.
   const recovered = await placesNearViewRecovery(viewer, query, result ? { lat, lon: lng } : null);
   if (recovered) {
     lat = recovered.lat;
@@ -389,14 +310,9 @@ export async function searchAndFlyTo(viewer, query, options = {}) {
 
   const explicitOverview = options.viewMode === 'overview';
 
-  // Frame the geocode viewport for area-like modes — and for an EXPLICIT overview ask
-  // ("give me an overview of X"), which previously fell through to building range.
   if (!requestedRange && !options.forceClose
       && (shouldFrameGeocodeViewport(navigationMode) || explicitOverview)) {
-    // Natural regions (mountain ranges, deserts, seas) geocode as area-overview with
-    // enormous viewports — fitting the whole box flies the camera to space (owner field
-    // test 2026-07-23, "Rocky Mountains"). Frame a capped oblique swath over the center
-    // instead. Countries/states (region-overview) intentionally keep whole-place framing.
+
     const swath = navigationMode === 'area-overview' ? regionFramingPlan(viewport) : null;
     if (swath?.mode === 'swath') {
       if (!mayFly()) return CANCELLED_SEARCH;
@@ -416,18 +332,7 @@ export async function searchAndFlyTo(viewer, query, options = {}) {
         rangeM: swath.rangeM,
       };
     }
-    // An administrative geocode can carry a viewport far larger than the place
-    // anyone means — "Tokyo" is the PREFECTURE, which owns islands ~1,000 km out,
-    // and framing that whole box landed the camera in the open Pacific at 2,885 km.
-    // A box that is both bigger than any city and not centred on its own geocoded
-    // location falls back to a metro box on that location. Everything else — every
-    // city, every state, every country, parks and streets — frames untouched.
-    //
-    // EXCEPT when the caller asked for an overview outright ("show me an overview
-    // of Hawaii", voice `viewMode: 'overview'` — gevActions.js). That is an explicit
-    // request for the whole administrative area, so the sanity gate stands down:
-    // it exists to guess what an ambiguous place name meant, and there is nothing
-    // left to guess once the user has said.
+
     const gateFraming = !explicitOverview
       && (navigationMode === 'city-overview' || navigationMode === 'region-overview');
     const framedViewport = gateFraming
@@ -477,8 +382,6 @@ export async function searchAndFlyTo(viewer, query, options = {}) {
   };
 }
 
-/** Places {low,high} viewport → the geocode {southwest,northeast} bounds shape
- *  flyToViewportBounds consumes (used when the Places recovery replaces a geocode). */
 function placesViewportToBounds(vp) {
   const low = vp?.low;
   const high = vp?.high;
@@ -489,13 +392,6 @@ function placesViewportToBounds(vp) {
   };
 }
 
-/**
- * Map a geocode result's `types` to a camera-framing mode. Exported for tests.
- * Parks/campuses/lakes and streets are NOT precise POIs: flying to "Zilker Park" at
- * building range lands on a random rooftop, and a `route` result framed at 250 m looks
- * like the camera picked one arbitrary building on the street (field test 8 / rootcause
- * doc §3) — both frame their geocode viewport instead.
- */
 export function geocodeNavigationMode(types) {
   const values = new Set(types);
   if (
@@ -532,31 +428,14 @@ export function geocodeNavigationMode(types) {
   return 'precise-place';
 }
 
-/**
- * Region-scale span (bbox diagonal, km) above which a geocode viewport is a natural
- * REGION (mountain range, desert, sea) rather than a place: framing the whole box
- * would fly the camera to space, so we frame a representative swath instead.
- * Sized so real parks/lakes (Tahoe ~50 km) keep full framing while ranges
- * (Rockies ~2,700 km, Alps ~880 km) go swath.
- */
 export const REGION_SWATH_SPAN_KM = 400;
 
-/** Capped camera range for the representative swath (regional scale, not space). */
 const REGION_SWATH_RANGE_M = 280000;
 
-/** Oblique cinematic tilt for the swath — matches the annotation-assist angle. */
 const REGION_SWATH_PITCH_DEG = -35;
 
-/** Mean km per degree of latitude (WGS84), the basis for every span estimate here. */
 const KM_PER_DEGREE = 111.32;
 
-/**
- * Measure a geocode {southwest,northeast} box. Pure; shared by the region-swath
- * and locality-sanity heuristics so both read the antimeridian the same way.
- * @param {{southwest:{lat:number,lng:number}, northeast:{lat:number,lng:number}}|null} viewport
- * @returns {null | {latSpanDeg:number, lonSpanDeg:number, latSpanKm:number,
- *   lonSpanKm:number, spanKm:number, centerLat:number, centerLng:number}}
- */
 export function viewportMetrics(viewport) {
   const southwest = viewport?.southwest;
   const northeast = viewport?.northeast;
@@ -570,8 +449,7 @@ export function viewportMetrics(viewport) {
   }
 
   const latSpanDeg = northeast.lat - southwest.lat;
-  // Longitude span measured the short way round so an antimeridian-crossing box
-  // (Pacific features) doesn't read as ~340° wide.
+
   const lonSpanDeg = ((northeast.lng - southwest.lng) % 360 + 360) % 360;
   const centerLat = (southwest.lat + northeast.lat) / 2;
   let centerLng = southwest.lng + lonSpanDeg / 2;
@@ -590,55 +468,16 @@ export function viewportMetrics(viewport) {
   };
 }
 
-/** Wrap a longitude in degrees into [-180, 180). */
 function wrapLongitude(lng) {
   return ((lng + 180) % 360 + 360) % 360 - 180;
 }
 
-/**
- * Diagonal span (km) above which a geocode viewport is bigger than any city, so
- * the off-centre test below is worth applying. Every locality Google returns is
- * far under this (the widest measured is Anchorage at ~135 km), so a city can
- * never be gated on span alone.
- */
 export const PLACE_VIEWPORT_MAX_SPAN_KM = 300;
 
-/**
- * Fraction of a viewport's diagonal that its own geocoded location may sit away
- * from the box centre before the box is judged NOT to be centred on the place.
- *
- * The 2026-08-20 QA hunt defect: "Tokyo" flew the camera ~977 km from Tokyo, out
- * over the open Pacific at 2,885 km altitude. Tokyo geocodes as
- * `administrative_area_level_1` (the prefecture), and Tokyo Metropolis owns the
- * Izu and Ogasawara chains ~1,000 km out to sea, so its bounding box is mostly
- * ocean and its centroid is nowhere near the city.
- *
- * Neither span nor offset alone separates that from a legitimately huge region;
- * the ratio does. Measured against the live Geocoding API (2026-08-20):
- *
- *   gated    Tokyo      2,462 km box, anchor  977 km off  → ratio 0.397
- *            Hawaii     2,642 km box, anchor 1,204 km off → ratio 0.456
- *   not      Nunavut    4,394 km box, anchor   426 km off → ratio 0.097
- *            Alaska     3,820 km box, anchor   337 km off → ratio 0.088
- *            Japan      4,047 km box, anchor   357 km off → ratio 0.088
- *            Newfoundl. 1,834 km box, anchor   132 km off → ratio 0.072
- *            Texas      1,725 km box, anchor    90 km off → ratio 0.052
- *            California 1,398 km box, anchor    56 km off → ratio 0.040
- *
- * 0.15 sits in the 2.2x gap between the two groups. States and provinces keep
- * whole-place framing — "California" must still frame California.
- */
 export const PLACE_ANCHOR_OFFSET_RATIO = 0.15;
 
-/**
- * Half-extent of the box synthesized when the gate trips — a 40 x 40 km square,
- * matching the hand-tuned city pills (Tokyo's own pill is 42 x 34 km). Framing a
- * box rather than picking a range keeps the flight on the same tested code path
- * the pills use, so a gated search and its pill land at the same scale.
- */
 const PLACE_FALLBACK_HALF_SPAN_KM = 20;
 
-/** Great-circle distance in km (small enough here that the spherical model is fine). */
 function greatCircleKm(lat1, lng1, lat2, lng2) {
   const dLat = Cesium.Math.toRadians(lat2 - lat1);
   const dLng = Cesium.Math.toRadians(lng2 - lng1);
@@ -648,27 +487,6 @@ function greatCircleKm(lat1, lng1, lat2, lng2) {
   return 6371 * 2 * Math.asin(Math.min(1, Math.sqrt(a)));
 }
 
-/**
- * Sanity-gate a geocode viewport before framing it. Pure — exported for unit tests.
- *
- * Returns the viewport unchanged unless the box is BOTH bigger than any city AND
- * not actually centred on its own geocoded location; in that case it returns a
- * metro box around `geometry.location` (Tokyo proper) instead of the box centroid
- * (a point in the open Pacific).
- *
- * `country` results are deliberately EXEMPT. Several countries have the identical
- * pathology from overseas territories — France 12,262 km / ratio 0.387, Portugal
- * 0.378, Ecuador 0.303, Chile 0.256, Spain 0.216 — but country framing is shipped,
- * demoed behavior that no one has reviewed a change to, and reframing a country to
- * a 40 km box is a much bigger call than fixing a prefecture. Left as-is on purpose;
- * flagged for the owner rather than changed silently.
- *
- * @param {{southwest:{lat:number,lng:number}, northeast:{lat:number,lng:number}}|null} viewport
- * @param {number} anchorLat Geocode result latitude (`geometry.location`).
- * @param {number} anchorLng Geocode result longitude.
- * @param {string[]} [types] Raw geocode result types, used only for the country exemption.
- * @returns {{southwest:{lat:number,lng:number}, northeast:{lat:number,lng:number}}|null}
- */
 export function placeFramingViewport(viewport, anchorLat, anchorLng, types = []) {
   if (Array.isArray(types) && types.includes('country')) return viewport;
   const metrics = viewportMetrics(viewport);
@@ -679,7 +497,7 @@ export function placeFramingViewport(viewport, anchorLat, anchorLng, types = [])
   if (offsetKm <= metrics.spanKm * PLACE_ANCHOR_OFFSET_RATIO) return viewport;
 
   const latHalfDeg = PLACE_FALLBACK_HALF_SPAN_KM / KM_PER_DEGREE;
-  // Guard the cosine so a near-polar anchor cannot blow the longitude half-extent up.
+
   const cosLat = Math.max(0.05, Math.cos(Cesium.Math.toRadians(anchorLat)));
   const lngHalfDeg = PLACE_FALLBACK_HALF_SPAN_KM / (KM_PER_DEGREE * cosLat);
   const wrapLng = (lng) => ((lng + 180) % 360 + 360) % 360 - 180;
@@ -695,18 +513,6 @@ export function placeFramingViewport(viewport, anchorLat, anchorLng, types = [])
   };
 }
 
-/**
- * Natural-region framing heuristic (owner field test 2026-07-23). Pure — exported
- * for unit tests. Given geocode {southwest,northeast} bounds, decide whether to
- * frame the full viewport or a capped oblique swath over the feature's center,
- * looking along the feature's long axis.
- *
- * @param {{southwest:{lat:number,lng:number}, northeast:{lat:number,lng:number}}|null} viewport
- * @returns {null
- *   | {mode:'full', spanKm:number}
- *   | {mode:'swath', spanKm:number, centerLat:number, centerLng:number,
- *      rangeM:number, pitchDeg:number, headingDeg:number}}
- */
 export function regionFramingPlan(viewport) {
   const metrics = viewportMetrics(viewport);
   if (!metrics) return null;
@@ -721,14 +527,13 @@ export function regionFramingPlan(viewport) {
     centerLng,
     rangeM: REGION_SWATH_RANGE_M,
     pitchDeg: REGION_SWATH_PITCH_DEG,
-    // Look along the feature's long axis so the swath reads as the range receding
-    // toward the horizon (N-S ranges → face north, E-W ranges → face east).
+
     headingDeg: latSpanKm >= lonSpanKm ? 0 : 90,
   };
 }
 
 function defaultRangeForNavigationMode(mode) {
-  // Fallback ranges when the geocode has no usable viewport to frame.
+
   if (mode === 'area-overview') return 1400;
   if (mode === 'street-corridor') return 900;
   return 250;
@@ -759,12 +564,6 @@ function flyToViewportBounds(viewer, viewport, options = {}) {
     return false;
   }
 
-  // Pad from the SHORT-way-round longitude span. Raw subtraction breaks any box
-  // that crosses the antimeridian: Alaska (sw 172.3E, ne -130.0) subtracts to
-  // -302, and a 0.4-degree metro box straddling the dateline subtracts to -359.6,
-  // whose 12% padding alone is 43 degrees — that box framed 86.7 degrees of ocean
-  // instead of a city. Cesium's Rectangle does NOT normalize past +/-180, so the
-  // padded edges are wrapped here into a proper east<west crossing rectangle.
   const metrics = viewportMetrics(viewport);
   const latitudePadding = Math.max(0.05, Math.abs(metrics.latSpanDeg) * 0.12);
   const longitudePadding = Math.max(0.05, metrics.lonSpanDeg * 0.12);
@@ -781,7 +580,7 @@ function flyToViewportBounds(viewer, viewport, options = {}) {
     );
   if (typeof beforeFly === 'function' && beforeFly() === false) return CANCELLED_SEARCH;
   if (typeof onStart === 'function') {
-    try { onStart(); } catch { /* no-op */ }
+    try { onStart(); } catch {             }
   }
   viewer.camera.flyTo({
     destination: rectangle,
@@ -789,17 +588,16 @@ function flyToViewportBounds(viewer, viewport, options = {}) {
     endTransform: Cesium.Matrix4.IDENTITY,
     complete: () => {
       if (typeof onComplete === 'function') {
-        try { onComplete(); } catch { /* no-op */ }
+        try { onComplete(); } catch {             }
       }
     },
     cancel: () => {
       if (typeof onCancel === 'function') {
-        try { onCancel(); } catch { /* no-op */ }
+        try { onCancel(); } catch {             }
       }
     },
   });
-  // Same short-way-round rule for the reported centre: averaging raw longitudes
-  // puts a dateline-crossing box's centre on the opposite side of the planet.
+
   return {
     targetPosition: Cesium.Cartesian3.fromDegrees(metrics.centerLng, metrics.centerLat, 0),
     boundingRadius: 0,
@@ -831,8 +629,7 @@ function rangeForBoundingSphere(viewer, radius) {
   const aspectRatio = Math.max(0.5, Number(frustum?.aspectRatio) || 1);
   const horizontalFov = 2 * Math.atan(Math.tan(verticalFov / 2) * aspectRatio);
   const limitingFov = Math.min(verticalFov, horizontalFov);
-  // Target 57% sphere occupancy so perspective still leaves at least 40%
-  // measured roof-to-base breathing room in ordinary oblique building views.
+
   const occupiedViewportFraction = 0.57;
   const desiredAngularRadius = limitingFov * occupiedViewportFraction / 2;
   return radius / Math.sin(desiredAngularRadius) * 1.05;

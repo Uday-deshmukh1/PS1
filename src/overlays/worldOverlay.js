@@ -17,13 +17,6 @@ import {
 } from './worldOverlayDraw.js';
 import { WORLD_OVERLAY_STYLE } from './worldOverlayTokens.js';
 
-/**
- * @module worldOverlay
- * @description Shared screen-space renderer/scheduler for world-anchored
- * labels and cards. Sources own data, business rules, and bounded candidate
- * generation; this host owns projection, final placement, paint, and hits.
- */
-
 const ROOT_ID = 'world-overlay-root';
 const CANVAS_ID = 'world-overlay-canvas';
 const DETECTION_SURFACE_ID = 'world-overlay-detection-surface';
@@ -37,17 +30,11 @@ const OCCLUDER_REFRESH_MS = 100;
 const DEFAULT_COHORT_LIMIT = 256;
 const MAX_SOURCE_COHORT_LIMIT = 900;
 const DEFAULT_COLLISION_CAPACITY = 96;
-// Phase 4 adds CCTV's shipped 40-card ambient tier to Phase 3's two 96-card
-// infrastructure budgets, FIRMS' 18, and the vessel selector's configured
-// 900-row absolute ceiling. Runtime vessel demand is the much smaller 118px
-// viewport grid (112 at 1600x900, 170 at full HD). This aggregate
-// work-conserving ceiling preserves every source's shipped cap; pinned and
-// active/protected entries bypass it.
+
 export const AMBIENT_CARD_COLLISION_CAPACITY = 1150;
 const DEFAULT_MOVING_SOLVE_MS = 125;
 const VALID_VARIANTS = new Set(['label', 'track', 'card', 'thumbnail', 'selected', 'tracked']);
 
-/** Stable logical bottom-to-top paint order across the host-owned surfaces. */
 export const WORLD_OVERLAY_PAINT_LANES = Object.freeze([
   'detection',
   'ambient-label',
@@ -60,28 +47,6 @@ export const WORLD_OVERLAY_PAINT_LANES = Object.freeze([
 
 const PAINT_LANE_INDEX = new Map(WORLD_OVERLAY_PAINT_LANES.map((lane, index) => [lane, index]));
 
-/**
- * Unified UI exclusion inventory. Selectors may match multiple elements; the
- * service caches their rectangles and observes layout/visibility changes.
- *
- * These rectangles are a PLACEMENT policy, never a paint mask. Every element
- * listed here composites ABOVE the overlay host — map chrome sits at z90–z1000
- * and the cockpit HUD at z145, against this host's z5/z6 — so the browser
- * already keeps overlay pixels off it and no canvas needs clipping. What the
- * inventory buys is readability: a card placed under solid chrome is simply
- * lost, so the solver PREFERS placements clear of it. When nothing is clear the
- * entry still renders and the chrome covers it, exactly as it did before the
- * host existed.
- *
- * The list therefore holds only chrome dense enough to swallow a card. The
- * cockpit's thin translucent line art — rims, arcs, rails, tapes, toplines,
- * readouts — is deliberately ABSENT under the owner's AR-HUD ruling:
- * world-space overlay content renders beneath the cockpit's screen-space HUD,
- * which paints over it by z-order. Those elements are also enormous (the
- * altitude rim is keyhole-tall, the topline viewport-wide), and excluding them
- * suppressed essentially the entire cockpit view. Only the two solid,
- * backdrop-filled cockpit windows survive as exclusions.
- */
 export const WORLD_OVERLAY_OCCLUDER_SELECTORS = Object.freeze([
   '#title-bar',
   '#style-indicator',
@@ -103,57 +68,33 @@ export const WORLD_OVERLAY_OCCLUDER_SELECTORS = Object.freeze([
   '#space-mission-panel',
   '#space-mission-panel-host',
   '#military-awareness-panel',
-  // Cockpit: solid backdrop-filled windows only (both bounded to
-  // `min(340px, 28vw)` wide and `min(42vh, 410px)` tall, both `hidden` until
-  // toggled). Every other cockpit selector was removed — see the block comment.
+
   '#cockpit-context',
   '#cockpit-signal-stream',
 ]);
 
-/** @typedef {{x:number,y:number,w:number,h:number}} OverlayRect */
-/**
- * @typedef {object} WorldOverlayEntry
- * @property {string} id Stable identity within the source.
- * @property {string} source Owning source id.
- * @property {Cesium.Cartesian3|function():Cesium.Cartesian3} position
- * @property {'label'|'track'|'card'|'thumbnail'|'selected'|'tracked'} variant
- * @property {string} [accessibilityLabel] Accessible name for an actionable card.
- * @property {function():*} [activate] Keyboard/assistive activation callback.
- */
-/**
- * @typedef {object} WorldOverlaySourceOptions
- * @property {boolean} [visible=true]
- * @property {boolean} [hideInCockpit=false]
- * @property {number} [alpha=1]
- * @property {number} [cohortLimit=256] Ambient surplus retained per domain.
- * @property {number} [collisionCapacity=96] Shared domain paint budget.
- * @property {boolean} [moving=false] Enables bounded interval re-solves.
- * @property {number} [solveIntervalMs=125]
- */
-
-/** @type {Cesium.Viewer|null} */
 let _viewer = null;
-/** @type {HTMLElement|null} */
+
 let _root = null;
-/** @type {HTMLCanvasElement|null} */
+
 let _canvas = null;
-/** @type {CanvasRenderingContext2D|null} */
+
 let _ctx = null;
-/** @type {HTMLElement|null} Focusable mirror of painted actionable cards. */
+
 let _accessibilityRoot = null;
-/** @type {HTMLElement|null} */
+
 let _accessibilityList = null;
-/** @type {HTMLElement|null} */
+
 let _accessibilityStatus = null;
 let _accessibilitySignature = '';
 const _accessibleActivatorByKey = new Map();
-/** @type {HTMLCanvasElement|null} Host-owned detection blend-isolation surface. */
+
 let _detectionSurface = null;
-/** @type {CanvasRenderingContext2D|null} */
+
 let _detectionCtx = null;
-/** @type {Function|null} */
+
 let _removePostRender = null;
-/** @type {Function|null} */
+
 let _removeMoveEnd = null;
 let _resizeObserver = null;
 let _mutationObserver = null;
@@ -162,13 +103,7 @@ let _occluderRefreshTimer = null;
 let _cockpitModeHandler = null;
 let _windowResizeHandler = null;
 let _cockpitActive = false;
-/**
- * Set by `destroyWorldOverlay` when it actually tore a host down, and cleared
- * by `initWorldOverlay`. A torn-down host must not be resurrected by a late
- * source callback, so every mutating export short-circuits while this is true.
- * Destroying before the first init leaves it false, so pre-init buffering
- * keeps working.
- */
+
 let _destroyed = false;
 let _resizeDirty = true;
 let _occludersDirty = true;
@@ -179,26 +114,21 @@ let _occludersUpdatedAt = Number.NEGATIVE_INFINITY;
 let _canvasWidth = 0;
 let _canvasHeight = 0;
 let _canvasDpr = 1;
-/**
- * Monotonic per-frame identity. Pooled candidate/rectangle records carry the
- * stamp of the frame that last published them, which replaces the per-frame
- * `Map.clear()` + refill cycle that reallocated a hash table every frame.
- */
+
 let _frameStamp = 0;
 
-/** @type {Map<string, object>} */
 const _sources = new Map();
-/** @type {Array<object>} Append-only iteration order for `_sources`. */
+
 const _sourceList = [];
-/** @type {Map<string, object>} Source-owned painters hosted in fixed lanes. */
+
 const _customPaintLanes = new Map();
-/** @type {Array<object>} Stable registration order for custom painters. */
+
 const _customPaintLaneList = [];
-/** @type {Map<string, object>} */
+
 const _domains = new Map();
-/** @type {Array<object>} Append-only iteration order for `_domains`. */
+
 const _domainList = [];
-/** @type {Map<string, object>} */
+
 const _records = new Map();
 const _scratchViewProjection = new Cesium.Matrix4();
 const _viewProjectionScalars = {};
@@ -207,7 +137,7 @@ let _occluder = null;
 let _occluderCameraX = Number.NaN;
 let _occluderCameraY = Number.NaN;
 let _occluderCameraZ = Number.NaN;
-/** Cached keyhole geometry, versioned by both its box and shared tuning. */
+
 let _keyhole = null;
 let _keyholeWidth = -1;
 let _keyholeHeight = -1;
@@ -217,7 +147,7 @@ let _layoutRevision = 0;
 
 const _uiOcclusionRects = [];
 const _uiOcclusionRectPool = [];
-/** Shared, allocation-free frame contract passed to custom paint lanes. */
+
 const _customPaintFrame = {
   canvas: null,
   surface: null,
@@ -242,8 +172,7 @@ const _paintRectByKey = new Map();
 const _hitRects = [];
 const _paintedBySource = Object.create(null);
 const _paintedSourceKeys = [];
-// Live lengths of the pooled frame buffers. Pool arrays are never truncated
-// per frame, so their backing stores survive instead of being re-grown.
+
 let _paintCount = 0;
 let _paintRectCount = 0;
 let _hitRectCount = 0;
@@ -303,11 +232,6 @@ function comparePaintItems(a, b) {
   return a.lane - b.lane || a.zIndex - b.zIndex || compareStableKeys(a.key, b.key);
 }
 
-/**
- * Stable in-place insertion sort over the live prefix of a pooled array.
- * `Array#sort` allocates a work buffer per call; the frame path only ever
- * orders a short, nearly sorted prefix.
- */
 function sortPooledRange(items, count, compare) {
   for (let i = 1; i < count; i++) {
     const item = items[i];
@@ -320,20 +244,10 @@ function sortPooledRange(items, count, compare) {
   }
 }
 
-/** Map#forEach callback that zeroes a demand tally without clearing the map. */
 function zeroDemandEntry(value, key, map) {
   map.set(key, 0);
 }
 
-/**
- * Amortized prune for a keyed index that is rebuilt every frame but only
- * grows when a source publishes new identities. Clearing unconditionally
- * reallocates the backing hash table per domain per frame, so the index is
- * dropped only once it dwarfs the live cohort — the same policy the arbiter
- * applies to its per-solve key stamps.
- * @param {Map<string, object>} index
- * @param {number} liveCount
- */
 function pruneKeyedIndex(index, liveCount) {
   if (index.size > liveCount * 4 + 64) index.clear();
 }
@@ -344,7 +258,6 @@ function defaultCollisionGroup(variant) {
   return 'ambient-card';
 }
 
-/** Resolve an entry to one of the seven binding paint lanes. */
 export function paintLaneForOverlayEntry(entry = {}) {
   if (PAINT_LANE_INDEX.has(entry.paintLane)) return PAINT_LANE_INDEX.get(entry.paintLane);
   if (entry.tracked || entry.variant === 'tracked') return PAINT_LANE_INDEX.get('tracked');
@@ -355,40 +268,12 @@ export function paintLaneForOverlayEntry(entry = {}) {
   return PAINT_LANE_INDEX.get('ambient-label');
 }
 
-/**
- * Validate and copy a source entry into the shared presentation contract.
- * Source-specific objects remain opaque in `metadata`; they are never read by
- * the renderer.
- * @param {string} sourceId
- * @param {object} entry
- * @returns {WorldOverlayEntry}
- */
-/**
- * Snapshot an entry's optional occlusion-test anchor into a host-owned
- * Cartesian3, mirroring the flights layer's `info.cullPosition || bb.position`
- * idiom: a source whose render anchor can land at or below the ellipsoid
- * (ground floor + lift in a negative-geoid region) supplies a LIFTED point
- * here so the horizon test judges the real surface instead of false-hiding it
- * near the limb. The render position stays datum-correct and untouched.
- *
- * Resolved exactly ONCE per setEntries and never re-read on the paint path:
- * - the property is read a single time, so an accessor-backed field is
- *   invoked once rather than once per validated component;
- * - a throwing accessor is contained here — it degrades that one entry to
- *   "no cull anchor" instead of aborting normalization for the whole source;
- * - the components are copied into a fresh Cartesian3, so a caller mutating
- *   or recycling its own vector after publishing cannot feed NaN (or a moved
- *   point) to the per-frame occluder.
- *
- * @param {object} entry - Raw source entry.
- * @returns {?Cesium.Cartesian3} Host-owned lifted anchor, or null.
- */
 function snapshotCullPosition(entry) {
   let candidate;
   try {
     candidate = entry.cullPosition;
   } catch {
-    return null; // a hostile/throwing accessor must not break the source
+    return null;
   }
   if (!candidate || typeof candidate !== 'object') return null;
   const { x, y, z } = candidate;
@@ -428,10 +313,7 @@ export function normalizeOverlayEntry(sourceId, entry) {
     tracked: entry.tracked === true || variant === 'tracked',
     active: entry.active === true,
     collisionGroup: String(entry.collisionGroup || defaultCollisionGroup(variant)),
-    // Explicit field pick rather than `{ ...entry, variant }`: the lane
-    // resolver reads only these four, and a full spread re-invokes every
-    // accessor the source put on its entry (a throwing one would abort
-    // normalization for the whole batch).
+
     zIndex: Number.isFinite(Number(entry.zIndex))
       ? Number(entry.zIndex)
       : paintLaneForOverlayEntry({
@@ -477,14 +359,9 @@ export function normalizeOverlayEntry(sourceId, entry) {
       ? Math.max(0, Number(entry.anchorGapPaddingPx))
       : 0,
     verticalOnly: entry.verticalOnly === true,
-    // Opt out of the arbiter's statefulness (min-lifetime pinning, re-entry
-    // cooldown, enter/exit fades, sticky corner). Sources whose shipped
-    // behaviour was a stateless per-frame rebuild set this to keep that feel.
+
     stateless: entry.stateless === true,
-    // Opt-in ANCHOR separation, in CSS px at scale 1, scaled by paintScale at
-    // projection. Rectangle overlap alone lets cards stack far denser than a
-    // shipped anchor-separation pass did, because the leader gap does not shrink
-    // with the card. 0 disables.
+
     minAnchorSeparationPx: Number.isFinite(Number(entry.minAnchorSeparationPx))
       ? Math.max(0, Number(entry.minAnchorSeparationPx))
       : 0,
@@ -600,14 +477,6 @@ function isProtected(entry) {
     || paintLaneForOverlayEntry(entry) >= PAINT_LANE_INDEX.get('selected');
 }
 
-/**
- * Bound one source/domain's ambient surplus without evicting protected items.
- * `LabelArbiter` performs the later cross-source, screen-space selection.
- * @param {Array<WorldOverlayEntry>} entries
- * @param {number} limit
- * @param {Set<string>} [incumbentKeys]
- * @returns {Array<WorldOverlayEntry>}
- */
 export function selectBoundedOverlayCohort(entries, limit = DEFAULT_COHORT_LIMIT, incumbentKeys = new Set()) {
   const cap = Math.max(1, Math.min(MAX_SOURCE_COHORT_LIMIT, Math.floor(Number(limit) || DEFAULT_COHORT_LIMIT)));
   const protectedEntries = [];
@@ -641,8 +510,7 @@ function getOrCreateDomain(domainId) {
       protectedCount: 0,
       protectedRects: [],
       protectedRectCount: 0,
-      // Pooled accepted-anchor ring for opt-in anchor separation. Parallel
-      // arrays instead of objects so the pass allocates nothing per frame.
+
       sepX: [],
       sepY: [],
       sepR: [],
@@ -725,17 +593,6 @@ function inertPaintLaneHandle() {
   return { surface: null, setActive() {}, requestPaint() {}, unregister() {} };
 }
 
-/**
- * Register a source-owned painter behind one deterministic host lane. The
- * callback receives the host's already-sized/clipped Canvas2D target plus the
- * frame's shared matrix, keyhole, occluder, and UI rectangles. It must not
- * clear or resize the target. The detection target is a host-owned sibling
- * surface used only to preserve element-level scene blending.
- * @param {string} laneId One of `WORLD_OVERLAY_PAINT_LANES`.
- * @param {function(object):void} painter Source-owned paint callback.
- * @param {{id?:string,active?:boolean,target?:'shared'|'detection',shouldPaint?:function(object):boolean}} [options]
- * @returns {{surface:HTMLCanvasElement|null,setActive:function(boolean):void,requestPaint:function():void,unregister:function():void}}
- */
 export function registerWorldOverlayPaintLane(laneId, painter, options = {}) {
   if (_destroyed) return inertPaintLaneHandle();
   if (!PAINT_LANE_INDEX.has(laneId)) {
@@ -791,12 +648,6 @@ export function registerWorldOverlayPaintLane(laneId, painter, options = {}) {
   };
 }
 
-/**
- * Replace all entries owned by a source atomically.
- * @param {string} sourceId
- * @param {object[]} entries
- * @param {WorldOverlaySourceOptions} [options]
- */
 export function setOverlayEntries(sourceId, entries, options = {}) {
   if (_destroyed) return;
   if (!Array.isArray(entries)) throw new TypeError('WorldOverlay entries must be an array');
@@ -813,11 +664,6 @@ export function setOverlayEntries(sourceId, entries, options = {}) {
   invalidateHost();
 }
 
-/**
- * Insert or replace one entry without rebuilding another source.
- * @param {string} sourceId
- * @param {object} entry
- */
 export function upsertOverlayEntry(sourceId, entry) {
   if (_destroyed) return;
   const source = getOrCreateSource(sourceId);
@@ -828,12 +674,6 @@ export function upsertOverlayEntry(sourceId, entry) {
   invalidateHost();
 }
 
-/**
- * Remove one entry by stable identity.
- * @param {string} sourceId
- * @param {string} entryId
- * @returns {boolean}
- */
 export function removeOverlayEntry(sourceId, entryId) {
   if (_destroyed) return false;
   const source = _sources.get(assertSourceId(sourceId));
@@ -848,11 +688,6 @@ export function removeOverlayEntry(sourceId, entryId) {
   return true;
 }
 
-/**
- * Remove all entries while retaining the source's registration/options.
- * @param {string} sourceId
- * @returns {boolean}
- */
 export function clearOverlaySource(sourceId) {
   if (_destroyed) return false;
   const source = _sources.get(assertSourceId(sourceId));
@@ -868,11 +703,6 @@ export function clearOverlaySource(sourceId) {
   return true;
 }
 
-/**
- * Enable/disable one registered source.
- * @param {string} sourceId
- * @param {boolean} visible
- */
 export function setOverlaySourceVisible(sourceId, visible) {
   if (_destroyed) return;
   const source = getOrCreateSource(sourceId);
@@ -894,28 +724,14 @@ function updateEntryDiagnostics() {
   _diagnostics.entriesBySource = entriesBySource;
 }
 
-/**
- * Return the most recently published painted box (valid until next frame).
- * @param {string} sourceId
- * @param {string} entryId
- * @returns {(OverlayRect & {sourceId:string,entryId:string})|null}
- */
 export function getOverlayPaintRect(sourceId, entryId) {
   if (_destroyed) return null;
   const key = entryKey(String(sourceId), String(entryId));
   const rect = _paintRectByKey.get(key);
-  // Pooled rectangles outlive their key, so identity and the publishing frame
-  // are both re-checked instead of clearing the index every frame.
+
   return rect && rect.key === key && rect.stamp === _frameStamp ? rect : null;
 }
 
-/**
- * Resolve the topmost interactive world-overlay entry at CSS-pixel coords.
- * @param {number} x
- * @param {number} y
- * @param {{sourceId?:string,collisionGroup?:string,filter?:Function}} [options]
- * @returns {{sourceId:string,entryId:string,entry:WorldOverlayEntry,rect:OverlayRect}|null}
- */
 export function hitTestWorldOverlay(x, y, options = {}) {
   if (_destroyed || !Number.isFinite(x) || !Number.isFinite(y)) return null;
   for (let i = _hitRectCount - 1; i >= 0; i--) {
@@ -929,7 +745,6 @@ export function hitTestWorldOverlay(x, y, options = {}) {
   return null;
 }
 
-/** @returns {object} Copy of the stable diagnostic facade shape. */
 export function getWorldOverlayDiagnostics() {
   const paintedBySource = {};
   for (let i = 0; i < _paintedSourceKeys.length; i++) {
@@ -944,12 +759,6 @@ export function getWorldOverlayDiagnostics() {
   };
 }
 
-/**
- * True when a candidate survives the explicit horizon/viewport policies.
- * The horizon test prefers `entry.cullPosition` when the source supplied one
- * (see normalizeOverlayEntry) so a sub-ellipsoid render anchor is not
- * false-hidden near the limb; everything else still uses the render position.
- */
 export function isOverlayPointVisible(entry, position, screen, viewport, occluder) {
   if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y) || !Number.isFinite(position.z)) {
     return false;
@@ -966,10 +775,6 @@ export function isOverlayPointVisible(entry, position, screen, viewport, occlude
     && y >= -padding && y <= viewport.height + padding;
 }
 
-/**
- * Return true when a rectangle intersects any cached UI exclusion box.
- * `count` lets pooled buffers expose a live prefix without truncating.
- */
 export function overlayRectIntersectsAny(rect, exclusions, count = exclusions.length) {
   for (let i = 0; i < count; i++) {
     const other = exclusions[i];
@@ -979,10 +784,6 @@ export function overlayRectIntersectsAny(rect, exclusions, count = exclusions.le
   return false;
 }
 
-/**
- * Like `overlayRectIntersectsAny`, but only against exclusions that composite
- * BELOW the host — the ones a placement may never overlap at any cost.
- */
 export function overlayRectIntersectsAnyHard(rect, exclusions, count = exclusions.length) {
   for (let i = 0; i < count; i++) {
     const other = exclusions[i];
@@ -1031,15 +832,7 @@ function ensureOverlayDom() {
     _canvas.id = CANVAS_ID;
     _root.appendChild(_canvas);
   }
-  // The detection surface is parented to the Cesium container, NOT to
-  // `#world-overlay-root`. Detection paints with `mix-blend-mode: screen`,
-  // which only reaches the WebGL scene while no ancestor between the surface
-  // and the Cesium canvas forms a stacking context (an isolated blending
-  // group). `#cesiumContainer` is `position:absolute; z-index:auto` and does
-  // not; `#world-overlay-root` is `z-index:6` and does — parenting here made
-  // the browser silently discard the blend while the CSS string stayed
-  // `'screen'`. Paint order is expressed purely by z-index: this surface is
-  // z5, the shared card canvas inside the root is z6.
+
   const detectionParent = _viewer?.container || document.body;
   _detectionSurface = detectionParent.querySelector?.(`#${DETECTION_SURFACE_ID}`)
     || document.getElementById(DETECTION_SURFACE_ID);
@@ -1096,12 +889,6 @@ function sizeCanvasSurface(canvas, ctx, width, height, dpr) {
   return changed;
 }
 
-/**
- * Size the backing store to the live CSS box and DPR. A dormant host never
- * calls this, so a zero-source overlay keeps a 0x0 canvas instead of a
- * full-viewport buffer; `drawWorldOverlay` sizes lazily on the first frame
- * that actually has paint work.
- */
 function ensureCanvasSize() {
   if (!_canvas || !_viewer?.canvas) return false;
   const width = Math.max(0, Math.round(Number(_viewer.canvas.clientWidth) || 0));
@@ -1124,28 +911,18 @@ function ensureCanvasSize() {
   _occludersDirty = true;
   _solveDirty = true;
   _canvasNeedsClear = true;
-  // Resizing a canvas clears its backing store by definition.
+
   _detectionSurfaceNeedsClear = false;
   _layoutRevision++;
   return true;
 }
 
-/**
- * Only chrome the user can actually see may exclude anything. A collapsed or
- * hidden panel must contribute nothing, including when the reason it is
- * invisible lives on an ANCESTOR — a child of a `display:none` container keeps
- * its own computed `display`, so the local style test alone cannot see it.
- * `checkVisibility` resolves the whole chain; the local test is the fallback.
- */
 function elementIsVisible(element) {
   if (!element || element.hidden) return false;
   if (typeof element.checkVisibility === 'function') {
     return element.checkVisibility({
       contentVisibilityAuto: true,
-      // The spec renamed these; pass both spellings so the check keeps its
-      // opacity/visibility coverage on either engine vintage. Unknown keys are
-      // ignored, and every option defaults to false, so a missing alias would
-      // silently weaken the test rather than throw.
+
       opacityProperty: true,
       visibilityProperty: true,
       checkOpacity: true,
@@ -1157,22 +934,8 @@ function elementIsVisible(element) {
   return style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0;
 }
 
-/**
- * Highest z-index the host paints at: the card canvas sits in `#world-overlay-root`
- * (z6) and the detection surface at z5. Chrome ABOVE this composites over host
- * paint; chrome at or below it is painted OVER by the host.
- */
 const HOST_TOP_Z_INDEX = 6;
 
-/**
- * Effective stacking level of an element relative to the page root.
- *
- * Paint order against the host is decided by the OUTERMOST positioned ancestor
- * carrying a z-index — that is the stacking context which actually competes with
- * `#world-overlay-root` — so the walk keeps overwriting as it climbs and returns
- * the last one found. An element with no positioned z-indexed ancestor stacks at
- * the root's own level, which is below the host.
- */
 function elementStackLevel(element) {
   let level = 0;
   let node = element;
@@ -1187,24 +950,14 @@ function elementStackLevel(element) {
   return level;
 }
 
-/**
- * Does this chrome composite ABOVE the host?
- *
- * This is the justification for treating exclusion as a soft preference: chrome
- * that paints over the host hides an unplaceable card harmlessly. Chrome that
- * paints UNDER the host does not — a card kept there renders ON TOP of it, which
- * violates the absolute rule that labels never cover the UI. `#intel-hud` is z2,
- * i.e. below both host surfaces, so its corners and bars need a HARD veto.
- */
 function occluderStacksAboveHost(element) {
   return elementStackLevel(element) > HOST_TOP_Z_INDEX;
 }
 
-/** Append one inflated, canvas-relative exclusion rectangle from the pool. */
 function pushUiOcclusionRect(rect, canvasRect, hard = false) {
   const index = _uiOcclusionRects.length;
   const out = _uiOcclusionRectPool[index] || (_uiOcclusionRectPool[index] = {});
-  // `hard` rects veto a placement outright; soft rects are only preferred against.
+
   out.hard = hard;
   out.x = rect.left - canvasRect.left - OCCLUDER_PADDING_PX;
   out.y = rect.top - canvasRect.top - OCCLUDER_PADDING_PX;
@@ -1246,14 +999,7 @@ function refreshUiOccluders(timestamp, force = false) {
       pushUiOcclusionRect(rect, canvasRect, !occluderStacksAboveHost(element));
     }
   }
-  // Each element keeps its OWN rectangle. The inventory used to be reduced to
-  // transitive bounding UNIONS of overlapping rects, which is only a
-  // requirement for even-odd canvas holes (overlapping holes toggle pixels back
-  // on) — and the host no longer punches holes in anything. As placement
-  // geometry the unions were actively wrong: a chain of pairwise-overlapping
-  // panels collapsed into one enormous rectangle that swept unrelated world
-  // space, jumped in size whenever a panel expanded, and in cockpit coalesced
-  // to 94-98 % of the viewport. Per-rect exclusions hug the real chrome.
+
   _solveDirty = true;
   _layoutRevision++;
   return true;
@@ -1272,27 +1018,13 @@ function markOccludersDirty() {
   invalidateHost({ solve: true });
 }
 
-/**
- * Occluder-element attribute observation is deliberately NOT `subtree`: the
- * inventory only reads each occluder's own border box and visibility, and a
- * descendant cannot change either without the element's ResizeObserver seeing
- * it. Subtree scope added nothing — but it delivered every ticking descendant
- * (the REC-dot blink, chip internals) as an invalidation, which held a parked
- * camera at ~12 requestRender/s for every live overlay source.
- */
 const OCCLUDER_ATTRIBUTE_OBSERVATION = Object.freeze({
   attributes: true,
   attributeFilter: Object.freeze(['class', 'style', 'hidden']),
 });
 
-/**
- * True when a node either IS inventory chrome or CONTAINS some. Judged against
- * live nodes at record-delivery time, so "append, then set id" within one task
- * is still seen; removals judge the detached subtree, which selector APIs
- * still traverse.
- */
 function nodeIsOrContainsOccluderChrome(node) {
-  if (!node || typeof node.matches !== 'function') return false; // text/comment nodes
+  if (!node || typeof node.matches !== 'function') return false;
   for (const selector of WORLD_OVERLAY_OCCLUDER_SELECTORS) {
     if (node.matches(selector)) return true;
     if (typeof node.querySelector === 'function' && node.querySelector(selector)) return true;
@@ -1308,19 +1040,9 @@ function childListTouchesChrome(nodes) {
   return false;
 }
 
-/**
- * Shared MutationObserver callback for both observation scopes. Body-level
- * childList records are DISCOVERY only — they matter solely when the churn
- * adds or removes inventory chrome, so a ticking clock's text swaps and other
- * non-chrome element churn are dropped here. Attribute records can only
- * originate from an occluder element itself (element-scoped observation), so
- * they always invalidate. A batch the runtime failed to deliver falls back to
- * the conservative pre-filter behavior.
- */
 function handleChromeMutations(records) {
   if (!overlayHasPaintWork()) {
-    // Dormant host: keep the pre-filter flag semantics without paying selector
-    // checks — the first frame with real paint work force-refreshes anyway.
+
     _occludersDirty = true;
     return;
   }
@@ -1345,8 +1067,7 @@ function installUiOccluderObservers() {
   globalThis.window?.addEventListener?.('resize', _windowResizeHandler);
   if (typeof MutationObserver === 'function' && document.body) {
     _mutationObserver = new MutationObserver(handleChromeMutations);
-    // Body observation is childList discovery only, filtered in the callback;
-    // attribute churn is observed per occluder element, without subtree.
+
     _mutationObserver.observe(document.body, { subtree: true, childList: true });
   }
   if (typeof ResizeObserver === 'function') {
@@ -1374,7 +1095,6 @@ function clearCanvasSurface(canvas, ctx) {
   ctx.setTransform?.(_canvasDpr, 0, 0, _canvasDpr, 0, 0);
 }
 
-/** Clear either or both host-owned surfaces through the single frame path. */
 function clearCanvas(clearMain = true, clearDetection = true) {
   if (clearMain) {
     clearCanvasSurface(_canvas, _ctx);
@@ -1509,8 +1229,7 @@ function getProjectionRecord(entry) {
       screenX: 0,
       screenY: 0,
       frameStamp: 0,
-      // Declared up front so the arbiter's per-solve scalar caches land in
-      // stable double fields instead of transitioning the shape every frame.
+
       _anchorX: 0,
       _anchorY: 0,
       _record: record,
@@ -1535,11 +1254,7 @@ function getProjectionRecord(entry) {
 function resetFrameDomains() {
   for (let d = 0; d < _domainList.length; d++) {
     const domain = _domainList[d];
-    // `candidateMap` keeps its table across frames; membership is expressed by
-    // `candidate.frameStamp`, and demand tallies are zeroed rather than cleared
-    // because `Map#clear` reallocates the backing hash table every call. Stale
-    // keys still have to go somewhere, so the index is pruned here — before the
-    // frame republishes it — against the previous frame's live cohort.
+
     pruneKeyedIndex(domain.candidateMap, domain.candidateCount);
     domain.candidateCount = 0;
     domain.protectedCount = 0;
@@ -1588,10 +1303,6 @@ function snapshotAndProject(entry, source, viewProjection, keyhole) {
     _occluder,
   )) return null;
 
-  // Doubles crossing a non-inlined call boundary are boxed, so the two hot
-  // scalar steps stay local: the range is computed inline, and the common
-  // "no far limit" fade policy resolves without calling out at all. Both are
-  // exact restatements of `Cartesian3.distance` / `distanceFade`.
   const cameraPosition = _viewer.camera.positionWC;
   const rangeX = cameraPosition.x - record.position.x;
   const rangeY = cameraPosition.y - record.position.y;
@@ -1602,9 +1313,7 @@ function snapshotAndProject(entry, source, viewProjection, keyhole) {
     : distanceFade(distance, record.distanceOptions);
   const cameraAltitude = _viewer.camera.positionCartographic?.height;
   record.paintScale = entry.distanceScale ? distanceScale(distance, entry.distanceScale) : 1;
-  // Keep the source-configurable piecewise curve local to the projection hot
-  // path. Passing its five doubles through a non-inlined helper boxed them for
-  // every thumbnail candidate and broke the shared 154 B/candidate gate.
+
   const altitudeCurve = entry.altitudeScale;
   if (altitudeCurve && Number.isFinite(cameraAltitude)) {
     let altitudeFactor = 1;
@@ -1657,17 +1366,7 @@ function snapshotAndProject(entry, source, viewProjection, keyhole) {
   record.placementInput.verticalOnly = entry.verticalOnly;
   record.placementInput.viewportMargin = entry.viewportMargin;
   placementVariants(record.placementInput, record.placements);
-  // UI exclusion is a PREFERENCE for chrome that composites ABOVE the host, and
-  // a HARD VETO for chrome that composites below it.
-  //
-  // The soft half exists because deleting an entry whose every variant collides
-  // is what made cards hop between corners and then fade out near a panel, and
-  // what left cockpit with nothing. Keeping the placement is safe only when the
-  // chrome paints over the card anyway.
-  //
-  // That justification fails for chrome UNDER the host — `#intel-hud` is z2,
-  // below both host surfaces — where a kept placement would render ON TOP of the
-  // HUD text. Labels never cover the UI, so those rects keep the absolute veto.
+
   let softClear = 0;
   for (let i = 0; i < record.placements.length; i++) {
     const placement = record.placements[i];
@@ -1675,8 +1374,7 @@ function snapshotAndProject(entry, source, viewProjection, keyhole) {
     record.placements[softClear++] = placement;
   }
   if (softClear === 0) {
-    // Nothing is clear of everything: fall back to placements that at least
-    // clear the below-host chrome, and veto the entry if even that is impossible.
+
     let hardClear = 0;
     for (let i = 0; i < record.placements.length; i++) {
       const placement = record.placements[i];
@@ -1693,8 +1391,7 @@ function snapshotAndProject(entry, source, viewProjection, keyhole) {
   let closestCenterY = 0;
   for (let i = 0; i < record.placements.length; i++) {
     const placement = record.placements[i];
-    // `Math.hypot` is variadic and allocates per call; screen-space offsets
-    // never approach the overflow range it exists to guard.
+
     const dx = placement.centerX - keyhole.centerX;
     const dy = placement.centerY - keyhole.centerY;
     const distanceFromCenter = Math.sqrt(dx * dx + dy * dy);
@@ -1704,17 +1401,14 @@ function snapshotAndProject(entry, source, viewProjection, keyhole) {
       closestCenterY = placement.centerY;
     }
   }
-  // Shared keyhole alpha is radial and monotonic, so the closest surviving
-  // placement is exactly the maximum-alpha placement. Evaluate the shared
-  // helper once, then evaluate the final chosen rectangle again at paint.
+
   record.candidate.keyholeAlpha = entry.edgeFade === 'keyhole'
     ? (centerDistance <= keyhole.radius
       ? 1
       : keyholeLabelAlphaFromGeometry(closestCenterX, closestCenterY, keyhole))
     : 1;
   record.candidate.centerDistance = centerDistance;
-  // Anchor separation is authored in unscaled CSS px; the shipped pass scaled it
-  // with the card, so a zoomed-out (smaller) card needs proportionally less room.
+
   record.candidate.minAnchorSeparationPx = entry.minAnchorSeparationPx > 0
     ? entry.minAnchorSeparationPx * record.paintScale
     : 0;
@@ -1723,12 +1417,6 @@ function snapshotAndProject(entry, source, viewProjection, keyhole) {
   return record;
 }
 
-/**
- * Project every active cohort into the pooled per-domain candidate buffers.
- * Nothing here allocates per painted entry in steady state: records, candidate
- * objects, placement objects, and the domain buffers are all reused, and live
- * membership is carried by `candidate.frameStamp` instead of a rebuilt map.
- */
 function collectFrameCandidates(keyhole, viewProjection) {
   resetFrameDomains();
   let candidateCount = 0;
@@ -1752,22 +1440,14 @@ function collectFrameCandidates(keyhole, viewProjection) {
       candidateCount += cohort.length;
       for (let i = 0; i < cohort.length; i++) {
         const entry = cohort[i];
-        // Source-owned stable slots are dereferenced on every frame, before
-        // the numeric projection path. Ambient CCTV has no pre-frame chrome;
-        // the shipped pinned-card exception remains immediate feedback.
+
         if (entry.requireImage && !entry.pinned) {
           const imageSlot = entry._overlayImageSlot;
           if (imageSlot ? (!(imageSlot.stamp > 0) || !imageSlot.frame) : !entry.image) continue;
         }
         const record = snapshotAndProject(entry, source, viewProjection, keyhole);
         if (!record) continue;
-        // Anchor separation runs HERE, not inside the arbiter. The shipped pass
-        // filtered the candidate list and then drew it; rejecting inside the
-        // arbiter's fill loop instead leaves the source's quota permanently
-        // unfillable, so it rebuilds its spatial queue every solve and blows the
-        // per-frame allocation budget. Filtering first keeps the quota honest.
-        // Cohorts arrive in rank order (nearest/highest priority first), which is
-        // the order the shipped greedy accept used.
+
         const separation = record.candidate.minAnchorSeparationPx;
         if (separation > 0 && !isProtected(record.entry)) {
           let clear = true;
@@ -1888,8 +1568,7 @@ function solveDomains(timestamp) {
         capacity: Math.min(domain.capacity, domain.candidates.length),
         demandByLayer: domain.demandBySource,
         now: timestamp,
-        // The host publishes its own pooled counters below, so duplicating a
-        // per-layer diagnostic object in the arbiter adds no observable data.
+
         collectDiagnostics: false,
       });
       solveMs += nowMs() - started;
@@ -1911,11 +1590,7 @@ function solveDomains(timestamp) {
       const record = candidate?._record;
       if (!record || !sourceCanPaint(record.entry.source)) continue;
       if (renderedEntry.selected && candidate.frameStamp !== _frameStamp) continue;
-      // No second UI veto here. The placement already went through the
-      // exclusion preference at projection; re-testing it meant that a panel
-      // expanding over a settled card evicted the card outright — it popped
-      // out and then had to fade back in — instead of simply sliding beneath
-      // the chrome that composites above this host anyway.
+
       addPaintItem(
         record,
         renderedEntry.placement,
@@ -1952,7 +1627,6 @@ function publishPaintRect(item) {
   if (record.entry.interactive) _hitRects[_hitRectCount++] = rect;
 }
 
-/** Keep a stable, bounded accessible mirror of currently painted actions. */
 function syncAccessibleActions() {
   if (!_accessibilityList) return;
   _accessibleActivatorByKey.clear();
@@ -2017,13 +1691,7 @@ function paintCustomLane(lane) {
     }
     ctx.save();
     try {
-      // No UI clip. Detection paints edge to edge exactly as it shipped: it
-      // consumes `frame.uiRects` itself to keep its CALLOUT CARDS off solid
-      // chrome, while brackets, labels, the focus ring, the banner and the
-      // scanline wash cover the whole field. Clipping this surface punched
-      // hard-edged rectangular voids through the detection field, and in
-      // cockpit — where the exclusions coalesced to nearly the full viewport —
-      // blanked Panoptic entirely while it was still solving and painting.
+
       record.painter(_customPaintFrame);
       if (detectionTarget) _detectionSurfaceNeedsClear = true;
     } finally {
@@ -2043,9 +1711,7 @@ function paintEntryItem(item, keyhole) {
       ? 1
       : keyholeLabelAlphaFromGeometry(placement.centerX, placement.centerY, keyhole);
   }
-  // All five channels are normalized at their source. Keep the multiply on
-  // the hot paint path so its intermediate doubles remain unboxed; the pure
-  // `combinedOverlayAlpha` export still specifies/tests the same binding.
+
   const finalAlpha = record.sourceAlpha * item.temporalAlpha
     * record.distanceAlpha * record.altitudeAlpha * keyholeAlpha;
   if (finalAlpha <= 0.001) return;
@@ -2080,14 +1746,11 @@ function paintFrame(keyhole) {
   _paintRectCount = 0;
   _hitRectCount = 0;
   sortPooledRange(_paintQueue, _paintCount, comparePaintItems);
-  // The shared canvas is not clipped either. Cards already avoid solid chrome
-  // by placement, and every occluder composites above this host in the DOM, so
-  // the clip could only ever carve voids out of legitimate world content.
+
   _ctx.save();
   let itemIndex = 0;
   for (let lane = 0; lane < WORLD_OVERLAY_PAINT_LANES.length; lane++) {
-    // Source-owned painters run first inside their lane. Detection therefore
-    // retains its former z5 position below every ordinary host entry at z6.
+
     paintCustomLane(lane);
     while (itemIndex < _paintCount && _paintQueue[itemIndex].lane === lane) {
       paintEntryItem(_paintQueue[itemIndex], keyhole);
@@ -2186,10 +1849,6 @@ function createDevFacade() {
   window.__gevWorldOverlay = { getDiagnostics: getWorldOverlayDiagnostics };
 }
 
-/**
- * Initialize the singleton host. Repeated calls for the same viewer are no-op.
- * @param {Cesium.Viewer} viewer
- */
 export function initWorldOverlay(viewer) {
   if (!viewer?.scene?.postRender?.addEventListener) {
     throw new TypeError('initWorldOverlay requires a Cesium viewer with scene.postRender');
@@ -2214,9 +1873,7 @@ export function initWorldOverlay(viewer) {
     _removeMoveEnd = viewer.camera.moveEnd.addEventListener(() => invalidateHost());
   }
   installUiOccluderObservers();
-  // The backing store and the occluder inventory are both deferred to the
-  // first frame with real paint work: a dormant host must not hold a
-  // full-viewport canvas (~19 MB at DPR 2) or scan the UI for exclusions.
+
   _resizeDirty = true;
   _occludersDirty = true;
   _solveDirty = true;
@@ -2226,11 +1883,8 @@ export function initWorldOverlay(viewer) {
   createDevFacade();
 }
 
-/** Remove all listeners, observers, entries, diagnostics, and overlay DOM. */
 export function destroyWorldOverlay() {
-  // Tearing down a host that was never initialized must not arm the
-  // post-destroy guard: sources are allowed to publish before the first
-  // `initWorldOverlay`, and that buffering has to survive a stray destroy.
+
   const hadHost = _viewer !== null;
   _removePostRender?.();
   _removePostRender = null;
@@ -2254,9 +1908,7 @@ export function destroyWorldOverlay() {
   _occluderRefreshTimer = null;
   _root?.remove?.();
   _accessibilityRoot?.remove?.();
-  // The detection surface is not a child of `_root` (it lives in the Cesium
-  // container so its `screen` blend reaches the scene), so it has to be torn
-  // down explicitly rather than by the root's removal.
+
   _detectionSurface?.remove?.();
   if (typeof window !== 'undefined' && window.__gevWorldOverlay?.getDiagnostics === getWorldOverlayDiagnostics) {
     delete window.__gevWorldOverlay;

@@ -1,31 +1,4 @@
 #!/usr/bin/env node
-/**
- * qa-firms.mjs — headless proof for the LIVE NASA FIRMS fires layer.
- *
- * Drives the REAL app in headless Chromium against a dev server with a
- * FIRMS key (default :4420). The live section rides the proxy's 30-min disk
- * cache (zero upstream quota risk per run); the degraded states are
- * fabricated with request interception so they're deterministic.
- *
- *   (i)   LIVE — layer loads >1000 detections, no error, label 'LIVE ·',
- *         /api/firms/status reports the key + transaction telemetry.
- *   (ii)  CARDS — the shared world-overlay canvas reports painted FIRMS
- *         entries and is non-blank at a fire cluster (detections LOD) AND at
- *         global zoom (cell cards); aggregate cells expose no action target.
- *   (iii) KEYLESS — /api/firms intercepted to 503 {error:'no_key'}:
- *         stats.error 'KEY REQUIRED', zero fires, no crash.
- *   (iv)  STALE — /api/firms intercepted to a stale:true payload with
- *         fresh-enough detections: stats.stale true, error 'STALE · …',
- *         fires still render (old data beats a wiped map).
- *   (v)   ACTION (synthetic) — one deterministic intercepted detection's
- *         accessible card selects exactly that stable fire and transfers the
- *         camera through the shared UI navigation policy.
- *
- * Visual proof saved to qa-shots/ (gitignored).
- *
- * Run:  node scripts/qa-firms.mjs --url http://localhost:4420
- * Exits non-zero on any FAIL. Does not commit anything.
- */
 
 import puppeteer from 'puppeteer';
 import fs from 'node:fs';
@@ -46,12 +19,7 @@ const HEADFUL = argv.includes('--headful');
 
 const CHROME_EXECUTABLE_CANDIDATES = [
   process.env.PUPPETEER_EXECUTABLE_PATH,
-  // Prefer puppeteer's version-pinned Chrome-for-Testing over the system
-  // Chrome: /Applications auto-updates underneath the harnesses, and its
-  // software-GL behavior shifts across majors (system Chrome 150 blew the
-  // tile-gated drain budget under SwiftShader on 2026-07-30 — six
-  // false-negative qa-cctv-v2 runs against a healthy build). A deterministic
-  // pinned browser beats the newest one for regression harnesses.
+
   (() => { try { return puppeteer.executablePath(); } catch { return null; } })(),
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
@@ -60,7 +28,7 @@ const CHROME_EXECUTABLE_CANDIDATES = [
 
 function findChromeExecutable() {
   for (const candidate of CHROME_EXECUTABLE_CANDIDATES) {
-    try { if (fs.existsSync(candidate)) return candidate; } catch { /* ignore */ }
+    try { if (fs.existsSync(candidate)) return candidate; } catch {              }
   }
   return null;
 }
@@ -73,7 +41,6 @@ function record(name, ok, detail) {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Non-transparent pixels plus source-scoped host diagnostics. */
 async function cardCanvasInk(page) {
   return page.evaluate(() => {
     const canvas = document.getElementById('world-overlay-canvas');
@@ -103,7 +70,6 @@ async function cardCanvasInk(page) {
   });
 }
 
-/** Wait for two consecutive painted frames instead of sampling a render gap. */
 async function waitForCardCanvasInk(page, { timeoutMs = 12000 } = {}) {
   const deadline = Date.now() + timeoutMs;
   let consecutive = 0;
@@ -124,7 +90,6 @@ async function waitForCardCanvasInk(page, { timeoutMs = 12000 } = {}) {
   };
 }
 
-/** Currently painted FIRMS actions mirrored for keyboard/assistive input. */
 async function firmsActionSnapshot(page) {
   return page.evaluate(() => {
     const buttons = [...document.querySelectorAll(
@@ -138,7 +103,6 @@ async function firmsActionSnapshot(page) {
   });
 }
 
-/** Wait until the accessible mirror reflects the requested FIRMS action count. */
 async function waitForFirmsActionCount(page, expected, { timeoutMs = 12000 } = {}) {
   const deadline = Date.now() + timeoutMs;
   let snapshot = await firmsActionSnapshot(page);
@@ -150,7 +114,6 @@ async function waitForFirmsActionCount(page, expected, { timeoutMs = 12000 } = {
   return snapshot;
 }
 
-/** Boot the app and enable the fires layer, polling until settled. */
 async function bootAndEnable(page, { timeoutS = 45 } = {}) {
   await page.goto(APP_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForFunction(
@@ -172,14 +135,13 @@ async function bootAndEnable(page, { timeoutS = 45 } = {}) {
   }, timeoutS);
 }
 
-/** Teleport the camera (duck-typed cartographic — no Cesium global). */
 async function setView(page, lon, lat, height) {
   await page.evaluate((lo, la, h) => {
     const gev = window.__godsEyeView;
     const ell = gev.viewer.scene.globe.ellipsoid;
     const d2r = Math.PI / 180;
-    // The app's intro flyTo animation clobbers a setView issued mid-flight.
-    try { gev.viewer.camera.cancelFlight(); } catch { /* no flight active */ }
+
+    try { gev.viewer.camera.cancelFlight(); } catch {                        }
     gev.viewer.camera.setView({
       destination: ell.cartographicToCartesian({ longitude: lo * d2r, latitude: la * d2r, height: h }),
       orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
@@ -188,7 +150,6 @@ async function setView(page, lon, lat, height) {
   }, lon, lat, height);
 }
 
-/** Fabricated stale-but-recent proxy payload for section (iv). */
 function stalePayload() {
   const now = Date.now();
   const acq = new Date(now - 2 * 3600000);
@@ -243,7 +204,6 @@ async function main() {
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900 });
 
-    // ── (i) LIVE feed ────────────────────────────────────────────────────────
     console.log('(i) LIVE — loading the fires layer through the cached proxy...');
     const live = await bootAndEnable(page);
     {
@@ -256,7 +216,6 @@ async function main() {
       if (!ok) exitCode = 1;
     }
 
-    // ── (ii) CARDS — canvas overlay draws at both LODs ──────────────────────
     console.log('\n(ii) CARDS — tactical card overlay ink at both LODs...');
     {
       const strongest = await page.evaluate(() => {
@@ -276,12 +235,8 @@ async function main() {
         if (!(det.present && det.painted > 0 && det.ink > 500)) exitCode = 1;
         await page.screenshot({ path: path.join(SHOTS_DIR, 'firms-cards-detections.png') });
 
-        // Global LOD band starts at 9,000 km; its labelDistance is 12,000 km
-        // (cards fade to zero beyond it, matching the legacy labels) — so the
-        // cell-card proof must sit inside that window.
         await setView(page, strongest.longitude, strongest.latitude, 10000000);
-        // Do not let the previous detections frame satisfy the ink predicate
-        // before the 650 ms LOD watcher has swapped in aggregate cell cards.
+
         const aggregateActions = await waitForFirmsActionCount(page, 0);
         const cells = await waitForCardCanvasInk(page);
         record('CARDS: global-LOD cell cards drawn (host source + canvas ink)',
@@ -297,7 +252,6 @@ async function main() {
       }
     }
 
-    // ── (iii) KEYLESS (intercepted) ──────────────────────────────────────────
     console.log('\n(iii) KEYLESS — intercepted 503 no_key...');
     await page.setRequestInterception(true);
     let interceptMode = 'keyless';
@@ -320,7 +274,7 @@ async function main() {
         }
         return;
       }
-      try { req.continue(); } catch { /* already handled */ }
+      try { req.continue(); } catch {                       }
     });
 
     const keyless = await bootAndEnable(page, { timeoutS: 20 });
@@ -332,7 +286,6 @@ async function main() {
       await page.screenshot({ path: path.join(SHOTS_DIR, 'firms-keyless.png') });
     }
 
-    // ── (iv) STALE (intercepted) ─────────────────────────────────────────────
     console.log('\n(iv) STALE — intercepted stale:true payload...');
     interceptMode = 'stale';
     const stale = await bootAndEnable(page, { timeoutS: 20 });
@@ -346,7 +299,6 @@ async function main() {
       await page.screenshot({ path: path.join(SHOTS_DIR, 'firms-stale.png') });
     }
 
-    // ── (v) ACTION (deterministic intercepted detection) ────────────────────────
     console.log('\n(v) ACTION — synthetic intercepted fire card through shared camera policy...');
     await setView(page, -122.9, 61.9, 60000);
     const actionCards = await waitForCardCanvasInk(page);

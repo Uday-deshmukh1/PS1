@@ -5,13 +5,6 @@ import {
 } from '../overlays/worldOverlay.js';
 import { WORLD_OVERLAY_STYLE } from '../overlays/worldOverlayTokens.js';
 
-/**
- * @module trackedReadout
- * @description Presentation-model bridge for the protected tracked-target
- * entry in the shared world-overlay host. This module owns no canvas,
- * projection, frame listener, layout, fade, or paint path.
- */
-
 export const TRACKED_OVERLAY_SOURCE_ID = 'tracked';
 export const TRACKED_OVERLAY_SOURCE_OPTIONS = Object.freeze({
   cohortLimit: 1,
@@ -42,13 +35,6 @@ let _aircraftSelectedHandler = null;
 let _activeEntryId = null;
 let _overlayHost = DEFAULT_TRACKED_OVERLAY_HOST;
 
-/**
- * Convert the former newline/inline label text into the explicit presentation
- * model used by the host.
- * @param {string} text Raw source-formatted label text.
- * @param {string} accent Source-owned accent color.
- * @returns {{title:string,details:string[],accent:string}}
- */
 export function trackedLabelModelFromText(text, accent = WORLD_OVERLAY_STYLE.accent) {
   const raw = String(text || '').trim();
   if (!raw) return { title: '', details: [], accent };
@@ -64,13 +50,6 @@ export function trackedLabelModelFromText(text, accent = WORLD_OVERLAY_STYLE.acc
   return { title: lines[0] || '', details: lines.slice(1), accent };
 }
 
-/**
- * Read only the layer-owned display cache. There is deliberately no fallback
- * to `entity.position.getValue()`: doing so in the host's post-render phase
- * would recompute dead reckoning after the follow camera settled and jitter.
- * @param {Object|null} entity Tracked or selected presentation entity.
- * @returns {Object|null}
- */
 export function cachedTrackedDisplayPosition(entity) {
   if (!entity || typeof entity.gevDisplayPosition !== 'function') return null;
   try {
@@ -80,28 +59,12 @@ export function cachedTrackedDisplayPosition(entity) {
   }
 }
 
-/**
- * Anchor for the tracked CARD: the position the target is visually at.
- *
- * A layer that renders its tracked contact as a 3D model publishes
- * `gevVisualPosition`, which returns the translation that model is actually rendering
- * with. For a grounded aircraft that differs from the display position by the full
- * ground-snap offset (~100 m at an inland airport), so a card anchored to the display
- * position sits below the aircraft and climbs slowly as the coarse floor cell warms.
- *
- * Falls back to the display position, so layers without a 3D visual (and any layer
- * before its model is ready) are unchanged. This deliberately does NOT repurpose
- * `gevDisplayPosition`: that accessor carries the follow-camera anti-jitter contract
- * and must keep returning the value the camera settled on.
- * @param {Object|null} entity Tracked or selected presentation entity.
- * @returns {Object|null}
- */
 export function cachedTrackedVisualPosition(entity) {
   if (entity && typeof entity.gevVisualPosition === 'function') {
     try {
       const visual = entity.gevVisualPosition();
       if (visual) return visual;
-    } catch { /* fall through to the display position */ }
+    } catch {                                            }
   }
   return cachedTrackedDisplayPosition(entity);
 }
@@ -117,11 +80,6 @@ function activeEntity() {
   return _viewer?.trackedEntity || _selectedContext?.entity || null;
 }
 
-/**
- * Build the host entry from a layer-owned tracked presentation model.
- * @param {Object|null} entity Tracked or selected presentation entity.
- * @returns {Object|null}
- */
 export function createTrackedOverlayEntry(entity) {
   const model = entity?.gevLabelModel;
   const id = entryIdFor(entity);
@@ -179,26 +137,14 @@ function syncActiveEntity() {
   publishEntity(activeEntity());
 }
 
-/**
- * Republish a layer's newly assigned `gevLabelModel` when that entity owns the
- * active tracked readout. Layers call this only when presentation text changes;
- * position remains the live frame-cache getter already registered with host.
- * @param {Object} entity Entity whose model changed.
- */
 export function refreshTrackedReadout(entity) {
   if (entity && entity === activeEntity()) publishEntity(entity);
 }
 
-/** Current tracked host entry id, used to resolve its actual painted rectangle. */
 export function getActiveTrackedReadoutId() {
   return _activeEntryId;
 }
 
-/**
- * Initialize the model bridge and selection listeners. No render listener is
- * installed; the already-initialized world-overlay host owns the frame lane.
- * @param {Object} viewer Active Cesium viewer.
- */
 export function initTrackedReadout(viewer) {
   if (!viewer || _viewer === viewer) return;
   if (_viewer) destroyTrackedReadout();
@@ -234,12 +180,10 @@ export function initTrackedReadout(viewer) {
   window.addEventListener('gev:entity-selection-cleared', _contextClearedHandler);
   window.addEventListener('gev:awareness-subject-selected', _aircraftSelectedHandler);
   syncActiveEntity();
-  // Boot-verification contract: the track regression harness asserts this
-  // exact line at init (dropped by the host migration; restored).
+
   console.log('[TrackedReadout] Initialized');
 }
 
-/** Tear down selection listeners and clear the host source. */
 export function destroyTrackedReadout() {
   _trackedEntityChangedRemove?.();
   _trackedEntityChangedRemove = null;
@@ -255,7 +199,6 @@ export function destroyTrackedReadout() {
   _viewer = null;
 }
 
-/** Inject a host recorder for focused lifecycle tests; null restores production. */
 export function _setTrackedOverlayHostForTest(host = null) {
   _overlayHost = host || DEFAULT_TRACKED_OVERLAY_HOST;
 }

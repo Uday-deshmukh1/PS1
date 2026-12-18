@@ -19,14 +19,8 @@ import * as Cesium from 'cesium';
  * you add a data source, add it there AND here.
  */
 
-/**
- * Attribution entries. `html` is the credit markup; keep it minimal and
- * link out where DATA_SOURCES.md provides a canonical URL. Order roughly
- * follows DATA_SOURCES.md (live sources, then bundled snapshots).
- * @type {{ key: string, html: string }[]}
- */
 export const DATA_CREDITS = [
-  // ── Live sources ────────────────────────────────────────────────
+
   {
     key: 'opensky',
     html:
@@ -145,7 +139,7 @@ export const DATA_CREDITS = [
       '<a href="https://terrain.reearth.land" target="_blank" rel="noopener">Re:Earth Terrain</a> / ' +
       'Mapterhorn (CC BY 4.0) / EGM2008 (NGA)',
   },
-  // ── Bundled snapshots ───────────────────────────────────────────
+
   {
     key: 'datacenters',
     html:
@@ -177,14 +171,6 @@ export const DATA_CREDITS = [
   },
 ];
 
-/**
- * Conditional credits — registered via `registerDynamicCredit` only when the
- * corresponding capability actually activates (deliberately NOT part of
- * DATA_CREDITS, which is always-on). TomTom terms require attribution when
- * their flow data is displayed; keyless installs never show it, so the
- * credit only appears once live traffic-flow mode activates.
- * @type {{ key: string, html: string }}
- */
 export const TOMTOM_CREDIT = {
   key: 'tomtom',
   html:
@@ -192,8 +178,6 @@ export const TOMTOM_CREDIT = {
     '<a href="https://www.tomtom.com" target="_blank" rel="noopener">TomTom</a>',
 };
 
-/** Registered when the first Natural Earth region outline resolves (public
- * domain — no attribution required; credited as a courtesy). */
 export const NATURAL_EARTH_CREDIT = {
   key: 'natural-earth',
   html:
@@ -201,17 +185,8 @@ export const NATURAL_EARTH_CREDIT = {
     '<a href="https://www.naturalearthdata.com" target="_blank" rel="noopener">Natural Earth</a> (public domain)',
 };
 
-/** @type {Set<string>} Keys of dynamic credits already registered this session. */
 const _dynamicCreditKeys = new Set();
 
-/**
- * Register a conditional credit at the moment its data source activates.
- * Idempotent per `credit.key`; lands in the same "Data attribution" popover
- * as the static credits (showOnScreen=false).
- * @param {Cesium.Viewer} viewer — the initialized Cesium viewer
- * @param {{ key: string, html: string }} credit — e.g. `TOMTOM_CREDIT`
- * @returns {boolean} True when the credit is (now) registered.
- */
 export function registerDynamicCredit(viewer, credit) {
   const creditDisplay = viewer?.creditDisplay;
   if (!creditDisplay || typeof creditDisplay.addStaticCredit !== 'function') {
@@ -224,20 +199,13 @@ export function registerDynamicCredit(viewer, credit) {
   return true;
 }
 
-/**
- * Register every per-layer data credit into the viewer's credit display.
- * Idempotent: safe to call once at init. Credits are static and always
- * present in the "Data attribution" popover.
- * @param {Cesium.Viewer} viewer — the initialized Cesium viewer
- */
 export function registerDataCredits(viewer) {
   const creditDisplay = viewer?.creditDisplay;
   if (!creditDisplay || typeof creditDisplay.addStaticCredit !== 'function') {
     return;
   }
   for (const { html } of DATA_CREDITS) {
-    // showOnScreen=false → lives in the expandable "Data attribution" popover,
-    // not the on-globe credit line.
+
     creditDisplay.addStaticCredit(new Cesium.Credit(html, false));
   }
 }

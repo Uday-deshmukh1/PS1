@@ -1,14 +1,5 @@
-/**
- * Fits expanded panels into a shared vertical corridor. Natural heights are
- * retained when they fit; constrained panels keep a usable floor and share
- * the remaining room in proportion to their unmet height.
- *
- * @param {object} input Layout measurements.
- * @param {number[]} input.naturalHeights Expanded-panel natural heights.
- * @param {number} input.availableHeight Height available to expanded panels.
- * @param {number} [input.minimumHeight=96] Preferred usable floor per panel.
- * @returns {number[]} One allocated height per expanded panel.
- */
+
+
 export function allocatePanelStackHeights({
   naturalHeights,
   availableHeight,
@@ -37,19 +28,6 @@ export function allocatePanelStackHeights({
   return base.map((height, index) => height + remaining * (unmet[index] / unmetTotal));
 }
 
-/**
- * Solves the accordion corridor's bottom boundary against the obstacles that
- * still limit it.
- *
- * Every painted obstacle limits the corridor. This includes Cockpit CONTACT
- * and peripheral HUD surfaces, so reopening a map panel cannot cover them.
- *
- * @param {object} input Corridor measurements.
- * @param {number} input.baseBottom Viewport-inset bottom boundary, in px.
- * @param {Array<{top: number}>} [input.obstacles] Live obstacle tops.
- * @param {number} [input.safeGap=0] Clearance kept above each obstacle, in px.
- * @returns {number} Bottom boundary in px.
- */
 export function resolveLeftStackBottomBoundary({
   baseBottom,
   obstacles = [],
@@ -65,18 +43,6 @@ export function resolveLeftStackBottomBoundary({
   return bottom;
 }
 
-/**
- * Returns later expanded panels whose allocation would expose less than the
- * requested share of their intrinsic height. The first panel always remains
- * expanded so every lane keeps one useful primary surface.
- *
- * @param {object} input Panel height measurements.
- * @param {number[]} input.naturalHeights Intrinsic expanded heights.
- * @param {number[]} input.allocatedHeights Allocated expanded heights.
- * @param {number} [input.minimumVisibleRatio=0.5] Minimum useful height share.
- * @param {boolean} [input.collapseLaterPanels=false] Collapse every competitor after the primary panel.
- * @returns {number[]} Candidate indices to present as collapsed controls.
- */
 export function panelStackAutoCollapseIndices({
   naturalHeights,
   allocatedHeights,
@@ -97,20 +63,6 @@ export function panelStackAutoCollapseIndices({
   return collapsed;
 }
 
-/**
- * Balance a desktop panel corridor around the viewport midpoint without
- * crossing its measured obstacle boundaries. If centering would shrink the
- * lane below its usable minimum, retain the original aligned corridor.
- *
- * @param {object} input Corridor measurements.
- * @param {number} input.viewportHeight Current viewport height.
- * @param {number} input.safeTop Proposed corridor top.
- * @param {number} input.safeBottom Proposed corridor bottom.
- * @param {number} input.obstacleSafeTop Highest obstacle-safe top boundary.
- * @param {number} input.obstacleSafeBottom Lowest obstacle-safe bottom boundary.
- * @param {number} input.minimumHeight Minimum useful lane height.
- * @returns {{ safeTop: number, safeBottom: number }} Bounded corridor.
- */
 export function resolvePanelStackCorridor({
   viewportHeight,
   safeTop,

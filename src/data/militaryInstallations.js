@@ -12,10 +12,7 @@ import {
   floorAltitudeM,
   resolveGroundFloorCellsBounded,
 } from './groundFloor.js';
-// The shared batched/chunked/session-cached DEM warm chain. The module name is
-// historical (it shipped with the FIRMS fire anchors); the mechanism itself is
-// generic — cold coarse floor cells for a rendered point set, resolved strictly
-// sequentially so overlapping renders cannot stack requests on the proxy.
+
 import { warmFireAnchorFloors } from './fireAnchors.js';
 import { normalizeMilitaryInstallations } from './militaryInstallationData.js';
 import { installationFeedback } from './installationFeedback.js';
@@ -38,10 +35,6 @@ const DISTANCE_PREFILTER_MARGIN_M = 5000;
 const distanceEndpointScratch = new Cesium.Cartographic();
 const distanceGeodesicScratch = new Cesium.EllipsoidGeodesic();
 
-/**
- * Allocation-free spherical distance used only as a conservative rejection
- * pass before the exact ellipsoidal geodesic calculation.
- */
 export function approximateSurfaceDistanceM(latitudeARad, longitudeARad, latitudeBDeg, longitudeBDeg) {
   const latitudeBRad = Cesium.Math.toRadians(latitudeBDeg);
   const longitudeBRad = Cesium.Math.toRadians(longitudeBDeg);
@@ -68,13 +61,13 @@ const state = {
   error: null,
   status: 'idle',
   stale: false,
-  /** Whether the upstream truncated at its element cap for the current view. */
+
   saturated: false,
   loading: false,
   abort: null,
-  /** Pending timed retry while status is 'unavailable' (see scheduleUnavailableRetry). */
+
   retryTimer: null,
-  /** Current backoff step for that retry; 0 = next failure starts at the minimum. */
+
   retryDelayMs: 0,
   retryAt: 0,
   failureReason: null,
@@ -88,14 +81,6 @@ function colorFor(record) {
   return Cesium.Color.fromCssColorString(COLOR_BY_CLASS[record.class] || '#9ca6b0');
 }
 
-/**
- * Classify a Places text-search result without turning a name match into a
- * mapped military-land claim. Google currently has no documented military
- * Places type, so ordinary results remain visually distinct candidates; the
- * explicit branch is retained for any source response that does carry one.
- * @param {object} place Google Places result.
- * @returns {string|null} Installation class, or null when not authoritative.
- */
 export function classifyGoogleMilitaryPlace(place) {
   const types = new Set([
     place?.primaryType,
@@ -106,7 +91,6 @@ export function classifyGoogleMilitaryPlace(place) {
     : 'places_candidate';
 }
 
-/** @param {object} record @returns {string} Human-readable source attribution. */
 export function installationSourceLabel(record) {
   const names = [...new Set((Array.isArray(record?.sources) ? record.sources : [])
     .map((source) => String(source?.name || '').trim())
@@ -114,11 +98,6 @@ export function installationSourceLabel(record) {
   return names.join(' + ') || 'Unknown mapped source';
 }
 
-/**
- * Shared rendered-surface height for an installation anchor or footprint.
- * @param {{latitude:number, longitude:number}} record Installation record.
- * @returns {number} Ellipsoidal render height in metres.
- */
 export function installationSurfaceHeightM(record) {
   return floorAltitudeM(
     null,
@@ -126,31 +105,6 @@ export function installationSurfaceHeightM(record) {
   ) ?? 0;
 }
 
-/**
- * Whether a mapped record belongs to the REQUESTED viewport.
- *
- * The proxy snaps the request bbox outward onto a shared cache grid, so a
- * response is a SUPERSET of what was asked for, and rendering that superset
- * would put off-screen sites into the map and into the "CURRENT VIEWPORT ONLY"
- * context claim. What may be tested depends on how much of a feature's geometry
- * we actually hold:
- *
- *  - A NODE is a point: its centre IS its whole geometry, so an exact
- *    containment test is correct and loses nothing.
- *  - A record WITH a footprint is tested by bounding-box overlap. Overpass bbox
- *    queries return features that merely INTERSECT the box, so centre-testing
- *    these would drop large bases whose centre sits just outside.
- *  - A way or relation WITHOUT a footprint is KEPT. Relations carry geometry on
- *    their members and ways beyond MAX_FOOTPRINT_POINTS are normalized without
- *    one, so their true extent is unknown here — and Overpass already proved
- *    they intersect the queried bbox. Centre-testing them would erase exactly
- *    the biggest installations. The honest cost is slight over-inclusion,
- *    bounded by one snap cell (~5.5 km) around the viewport.
- *
- * @param {{latitude:number, longitude:number, footprint:?Array, osmType:?string}} record
- * @param {{south:number, west:number, north:number, east:number}} box Requested viewport.
- * @returns {boolean}
- */
 export function installationWithinViewport(record, box) {
   if (!record || !box) return false;
   const { latitude, longitude, footprint } = record;
@@ -169,20 +123,10 @@ export function installationWithinViewport(record, box) {
     return maxLat >= box.south && minLat <= box.north
       && maxLon >= box.west && minLon <= box.east;
   }
-  // Unknown extent: inclusive. Only a point feature may be excluded on centre.
+
   return record.osmType !== 'node';
 }
 
-/**
- * Whether a response was truncated at the upstream element cap.
- *
- * The proxy states this outright, but a `saturated`-less payload is NOT
- * evidence of a complete answer: entries cached before the saturation guard
- * shipped predate the field and live for 30 days. Fall back to deriving it from
- * the element count against the cap the payload itself reports.
- * @param {{saturated?: boolean, elements?: Array, elementCap?: number}} payload
- * @returns {boolean}
- */
 export function installationResponseSaturated(payload) {
   if (typeof payload?.saturated === 'boolean') return payload.saturated;
   const cap = Number(payload?.elementCap);
@@ -190,15 +134,6 @@ export function installationResponseSaturated(payload) {
   return Array.isArray(payload?.elements) && payload.elements.length >= cap;
 }
 
-/**
- * Commit a status/error transition and buy the one frame it needs.
- *
- * With the render governor idle — Contacts has released its hold and nothing
- * else animates — no frame would otherwise arrive to re-read this, so a load
- * that fails after the scene went quiet would leave the last healthy readout on
- * screen indefinitely.
- * @param {string} status @param {?string} error
- */
 function setInstallationStatus(status, error = null) {
   if (state.status === status && state.error === error) return;
   state.status = status;
@@ -213,7 +148,7 @@ function viewportBox(viewer) {
   const north = Cesium.Math.toDegrees(rectangle.north);
   const west = Cesium.Math.toDegrees(rectangle.west);
   const east = Cesium.Math.toDegrees(rectangle.east);
-  // Cross-dateline/global views require a zoom before a bounded request.
+
   if (!Number.isFinite(south + north + west + east) || east <= west || north - south > MAX_VIEWPORT_DEGREES || east - west > MAX_VIEWPORT_DEGREES) return null;
   return { south, west, north, east };
 }
@@ -223,18 +158,6 @@ function clearRendered() {
   removeEntityContextsForLayer(LAYER_ID);
 }
 
-/**
- * The records that get entities this paint: the nearest `MAX_RENDERED`, plus
- * the selected one when it falls outside that window.
- *
- * Context navigation walks the FULL nearby cohort, which is not bounded by the
- * render cap, so selecting item 701+ used to produce no entity at all — the
- * camera flew, `getById` returned null, and the selection was silently dropped
- * on the floor, leaving the Context subject stale so NEXT offered the same
- * installation forever. One extra entity keeps every cohort item selectable
- * and the cohort count honest.
- * @returns {Array<object>} Records to render this paint.
- */
 function renderableRecords() {
   const rendered = state.records.slice(0, MAX_RENDERED);
   if (!state.selectedId) return rendered;
@@ -244,14 +167,12 @@ function renderableRecords() {
 }
 
 function renderRecords({ claimSelection = false } = {}) {
-  // Context navigation can select another layer without a canvas click.
-  // A delayed floor/data repaint must not steal that newer selection back.
+
   const selectedContext = getSelectedEntityContext();
   if (!claimSelection && state.selectedId && selectedContext && selectedContext.id !== state.selectedId) {
     state.selectedId = null;
   }
-  // Post-moveEnd debounced fetches commit after the camera settles; the
-  // rebuilt entities need one frame in idle mode. (perf wave 2 fix)
+
   governorRequestRender('installations-render');
   clearRendered();
   for (const record of renderableRecords()) {
@@ -313,26 +234,6 @@ function renderRecords({ claimSelection = false } = {}) {
   else state.selectedId = null;
 }
 
-/**
- * Second paint for floors that missed the bounded pre-render deadline.
- *
- * `resolveGroundFloorCellsBounded` gives up after FLOOR_RESOLVE_DEADLINE_MS so
- * a cold DEM can never hold the dots hostage — but the resolve keeps running
- * and lands seconds later, and without this the records it covers stay pinned
- * at ellipsoid height 0, sitting visibly under the 3D tiles (owner playtest
- * 2026-08-18: "orange dots at the bottom").
- *
- * This is the render -> warm -> re-render chain FIRMS already uses, with one
- * difference the installations path forces: the trigger is whether a cell that
- * was COLD AT PAINT TIME is warm now, not whether this particular batch warmed
- * it. The bounded resolve above is still running against the same cells, so
- * asking "did MY batch warm anything" would answer false exactly when the other
- * resolve won the race — the common case. Still terminating: a set that is
- * wholly cold afterwards re-renders zero times and the next camera-driven load
- * retries.
- * @param {Array<object>} records Records just rendered.
- * @returns {void}
- */
 function warmInstallationFloors(records) {
   const cold = records
     .filter((record) => cachedGroundFloor(record.latitude, record.longitude) == null)
@@ -350,7 +251,7 @@ function selectRecord(id) {
   if (!record || !state.dataSource) return false;
   state.selectedId = id;
   renderRecords({ claimSelection: true });
-  // renderRecords drops selectedId when the record produced no entity.
+
   return state.selectedId === id;
 }
 
@@ -364,9 +265,7 @@ function installInteraction(viewer) {
     if (id && state.recordById.has(id) && id !== state.selectedId) {
       selectRecord(id);
     } else if (state.selectedId) {
-      // Clicking the selected site again, empty map, or another contact
-      // releases this layer's selection. Clear only our shared context so a
-      // sibling click handler's newly selected aircraft/site stays intact.
+
       state.selectedId = null;
       clearSelectedEntityContextForLayer(LAYER_ID);
       renderRecords();
@@ -374,10 +273,6 @@ function installInteraction(viewer) {
   }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 }
 
-/**
- * Backoff progression for the unavailable-state retry: 30 s, doubling to a
- * 240 s ceiling. Pure so the progression is pinnable without booting the layer.
- */
 export function installationRetryDelayMs(prevDelayMs) {
   const RETRY_MIN_MS = 30000;
   const RETRY_CEIL_MS = 240000;
@@ -385,15 +280,6 @@ export function installationRetryDelayMs(prevDelayMs) {
   return Math.min(prevDelayMs * 2, RETRY_CEIL_MS);
 }
 
-/**
- * 'Temporarily unavailable' must mean temporarily: fetches otherwise fire only
- * on enable and on camera moveEnd, so a parked camera whose first request died
- * (one flaky Overpass mirror is enough) stayed unavailable forever while the
- * proxy sat healthy while the layer refused to show its features. While the
- * layer is enabled and
- * unavailable, retry on a 30 s → 240 s backoff; any success, user-driven load,
- * zoom-out, or disable cancels it.
- */
 function scheduleUnavailableRetry() {
   if (!state.enabled) return;
   clearTimeout(state.retryTimer);
@@ -415,8 +301,7 @@ function clearUnavailableRetry({ resetBackoff = true } = {}) {
 
 function scheduleLoad() {
   if (!state.enabled) return;
-  // A user-driven load supersedes any pending retry; the load reschedules on
-  // failure, so the backoff step is kept rather than reset.
+
   clearUnavailableRetry({ resetBackoff: false });
   clearTimeout(state.timer);
   state.timer = setTimeout(() => { loadInstallations(); }, REQUEST_DEBOUNCE_MS);
@@ -438,7 +323,7 @@ async function loadInstallations() {
   state.abort = requestAbort;
   state.loading = true;
   clearUnavailableRetry({ resetBackoff: false });
-  // The previous attempt's failure is not the outcome of this new attempt.
+
   setInstallationStatus('loading');
   try {
     const fetchInstallations = async (exact) => {
@@ -453,18 +338,14 @@ async function loadInstallations() {
     };
 
     let payload = await fetchInstallations(false);
-    // A SATURATED snapped tile was truncated upstream, so features from the
-    // snap's extra ring may have crowded out sites actually on screen. Re-ask
-    // for the exact viewport (separately keyed and cached) before rendering.
+
     let saturated = installationResponseSaturated(payload);
     if (saturated) {
       payload = await fetchInstallations(true);
       saturated = installationResponseSaturated(payload);
     }
     const normalized = normalizeMilitaryInstallations(payload, payload.retrievedAt || new Date().toISOString());
-    // The proxy answers a bbox at least as large as the viewport; keep only what
-    // was actually asked for so nothing off-screen reaches the map or the
-    // "current viewport only" context claim.
+
     const records = normalized.records.filter((record) => installationWithinViewport(record, box));
     let placesError = null;
     if (state.googleSearchRequested) {
@@ -515,8 +396,7 @@ async function loadInstallations() {
     state.recordById = new Map(state.records.map((record) => [record.id, record]));
     state.lastUpdate = Date.now();
     state.stale = payload.status === 'stale';
-    // Even the exact-viewport retry can saturate in a dense area. Say so rather
-    // than implying the view is completely surveyed.
+
     state.saturated = saturated;
     state.failureReason = null;
     clearUnavailableRetry();
@@ -534,7 +414,7 @@ async function loadInstallations() {
     setInstallationStatus('unavailable', error?.message || 'Installation context unavailable');
     scheduleUnavailableRetry();
   } finally {
-    // An older aborted request must not clear a newer request's busy state.
+
     if (state.abort === requestAbort) {
       state.abort = null;
       state.loading = false;
@@ -560,8 +440,7 @@ const militaryInstallationsLayer = {
     state.enabled = true;
     registerPickOwner(LAYER_ID, (id) => state.recordById.has(id));
     state.dataSource.show = true;
-    // DataLayerManager invokes update() immediately after enable(), which owns
-    // the first fetch. Avoid racing it with a second aborting request here.
+
   },
   disable() {
     state.enabled = false;
@@ -578,7 +457,7 @@ const militaryInstallationsLayer = {
     setInstallationStatus('idle');
   },
   update() { return loadInstallations(); },
-  /** Request a one-shot Google Maps Places search around the current map view. */
+
   searchNearby() {
     state.googleSearchRequested = true;
     return loadInstallations();
@@ -609,8 +488,7 @@ const militaryInstallationsLayer = {
         record.latitude,
         record.longitude,
       ) > approximateLimit) continue;
-      // The awareness disk is projected onto the ground. Confirm candidates
-      // with an exact ellipsoidal surface distance and reusable scratch state.
+
       distanceEndpointScratch.longitude = Cesium.Math.toRadians(record.longitude);
       distanceEndpointScratch.latitude = Cesium.Math.toRadians(record.latitude);
       distanceEndpointScratch.height = 0;
@@ -630,16 +508,11 @@ const militaryInstallationsLayer = {
     nearby.sort((a, b) => a.distanceM - b.distanceM);
     return nearby.slice(0, Number.isFinite(maxCount) ? Math.max(1, Math.floor(maxCount)) : 50);
   },
-  /**
-   * Select and frame a mapped installation from another contextual UI.
-   * @param {string} id Source-backed installation id.
-   * @returns {boolean} True when an available installation was focused.
-   */
+
   focusById(id) {
     const record = state.recordById.get(String(id));
     if (!record || !state.viewer) return false;
-    // No camera flight without a real selection: a flight plus a stale subject
-    // reads as success to Context navigation and strands NEXT on this item.
+
     if (!selectRecord(record.id)) return false;
     state.viewer.camera.flyToBoundingSphere(
       new Cesium.BoundingSphere(

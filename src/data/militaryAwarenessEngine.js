@@ -1,4 +1,4 @@
-/** Pure proximity helpers for Global Context. No capability modeling. */
+
 
 export const AWARENESS_RADIUS_M = 250000;
 export const AWARENESS_MAX_FLIGHT_SEARCH_RADIUS_M = 16000000;
@@ -8,16 +8,6 @@ export const AWARENESS_RELATIONSHIP = Object.freeze({
   UNKNOWN: 'UNKNOWN',
 });
 
-/**
- * Search an expanding area synchronously, doubling the radius after each miss.
- * The maximum covers the farthest possible Earth-surface chord while keeping
- * an empty feed bounded.
- *
- * @template T
- * @param {(radiusM: number) => T|null|undefined} search Search callback.
- * @param {{initialRadiusM?: number, maxRadiusM?: number}} [options] Bounds.
- * @returns {{candidate: T, radiusM: number}|null} First match and radius used.
- */
 export function findByDoublingRadius(search, {
   initialRadiusM = AWARENESS_RADIUS_M,
   maxRadiusM = AWARENESS_MAX_FLIGHT_SEARCH_RADIUS_M,
@@ -36,13 +26,11 @@ export function findByDoublingRadius(search, {
   return null;
 }
 
-/** @param {number} meters @returns {string} */
 export function formatAwarenessDistance(meters) {
   if (!Number.isFinite(meters) || meters < 0) return '—';
   return meters < 1000 ? `${Math.round(meters)} m` : `${(meters / 1000).toFixed(meters < 10000 ? 1 : 0)} km`;
 }
 
-/** Return a stable visible label without leaking missing values into UI text. */
 export function formatAwarenessLabel(value) {
   if (value && typeof value === 'object') {
     for (const candidate of [value.callsign, value.name, value.label, value.id, value.icao24, value.mmsi]) {
@@ -56,11 +44,6 @@ export function formatAwarenessLabel(value) {
   return '—';
 }
 
-/**
- * Summarize sorted nearby results without promoting missing/stale feeds to a
- * negative finding. `UNKNOWN` is an input-data state, never an out-of-range
- * claim in this MVP.
- */
 export function summarizeAwarenessCohort(items, { available = true, stale = false, limit = 3 } = {}) {
   if (!available) return { relationship: AWARENESS_RELATIONSHIP.UNKNOWN, count: null, nearest: [], reason: 'feed unavailable' };
   if (stale) return { relationship: AWARENESS_RELATIONSHIP.UNKNOWN, count: null, nearest: [], reason: 'feed stale' };
@@ -77,13 +60,6 @@ export function summarizeAwarenessCohort(items, { available = true, stale = fals
   };
 }
 
-/**
- * Return selectable nearby targets in a stable, subject-first order.
- * @param {Array<{id: string, summary?: {nearest?: Array<Object>}}>} cohorts Awareness cohorts.
- * @param {{layerId?: string}|null} [subject] Current subject.
- * @param {Iterable<string>} [visitedKeys] Previously visited layer/id keys.
- * @returns {Array<{layerId: string, id: string, item: Object}>} Selectable targets.
- */
 export function getAwarenessNavigationTargets(cohorts, subject = null, visitedKeys = []) {
   const visited = new Set(visitedKeys);
   const targets = [];
@@ -102,10 +78,7 @@ export function getAwarenessNavigationTargets(cohorts, subject = null, visitedKe
     }
   }
   targets.sort((a, b) => {
-    // UNVISITED outranks layer affinity. Ordering subject-layer first put
-    // already-visited same-layer contacts ahead of unvisited contacts in every
-    // other layer, so NEXT ping-ponged inside the subject's own layer and never
-    // reached vessels, installations, or the other flight layer at all.
+
     const visitedOrder = Number(a.visited) - Number(b.visited);
     if (visitedOrder) return visitedOrder;
     const subjectOrder = Number(a.layerId !== subject?.layerId) - Number(b.layerId !== subject?.layerId);

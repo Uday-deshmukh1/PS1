@@ -1,69 +1,20 @@
-/**
- * @module cctvCards
- * @description Screen-space thumbnail cards for the citywide ambient CCTV
- * tier (design: docs/superpowers/specs/2026-07-29-cctv-ambient-cards-design.md).
- * Replaces the rejected world-space static-plane ring with small canvas cards
- * anchored to each LOD-selected camera's screen position, showing its latest
- * paced static frame.
- *
- * The shared world-overlay host owns projection, collision, paint, and hit
- * rectangles. This module owns the source-side entry policy and every frame
- * lifecycle concern: fetching, stable slots, retry pacing, persistence, and
- * cache pruning.
- *
- * Division of labor mirrors vesselLabels: cctv.js OWNS selection and frame
- * fetching (moveEnd-driven LOD + grace + the policy-gated pacer: cold-fill
- * burst, then the 1-fetch/s steady gate — never per
- * frame); this module owns the pure card policy helpers (declutter, frame
- * persistence, retry pacing, cache pruning) and supplies ready-to-draw stable
- * frame-slot references to the host.
- *
- * Zero-flicker contract (owner requirement):
- * - An AMBIENT entry whose frame slot has no drawn frame yet (`stamp === 0`)
- *   renders NOTHING — no placeholder, no chip. The camera icon alone carries
- *   it. Sole documented exception (owner round 2, item B): a PINNED entry
- *   (hover-summoned, `entry.pinned === true`) paints its chrome immediately —
- *   explicit user gesture wants instant feedback — with an empty thumb area
- *   until its fast-tracked frame lands.
- * - Entries hold a LIVE reference to their per-camera frame slot; when a
- *   fetched frame lands (applyFrameResult assigned onto the stable slot) the
- *   card appears/updates on the next postRender without any entry rebuild.
- * - A failed fetch never clears a drawn frame (applyFrameResult persistence).
- *
- * Edge fade consistency (owner note): cards fade toward the screen edges via
- * the SAME radial keyhole ramp the detection overlay uses
- * (keyholeLabelAlphaFromGeometry — opaque inside the central keyhole, linear
- * feather outward), multiplied with the shared distance ramp (cardAlpha).
- */
+
 
 import { CCTV_THUMBNAIL_STYLE } from '../overlays/worldOverlayTokens.js';
 
-// ─── Card geometry / style constants ───────────────────────────────────────
-
-/** Thumbnail display size (CSS px, 16:9). */
 export const CCTV_CARD_THUMB_W = 96;
 export const CCTV_CARD_THUMB_H = 54;
-/** Offscreen frame-canvas size (2x thumb for DPI crispness). */
+
 export const CCTV_FRAME_CANVAS_W = 192;
 export const CCTV_FRAME_CANVAS_H = 108;
-/**
- * Min screen separation between accepted card anchors (greedy declutter).
- * Owner field test 2026-07-30: 130 read too sparse once the HUD safe-zone
- * filter started dropping cards as well. 112 still exceeds the card box width
- * (104 px) so accepted boxes cannot overlap. This is THE density knob.
- */
+
 export const CCTV_CARD_MIN_SEP_PX = 112;
-/** Ambient cards yield the top HUD band to mission text and controls. */
+
 export const CCTV_CARD_SAFE_TOP_RATIO = 0.18;
 export const CCTV_CARD_SAFE_TOP_MAX_PX = 150;
-/** Bounded thumbnail cache (frame slots kept beyond the live card set). */
+
 export const CCTV_FRAME_CACHE_MAX = 96;
 
-// ─── Altitude scaling (owner field-test finding 5, 2026-07-29) ──────────────
-// Owner-decided curve: cards are full size at street level, "start to get
-// smaller" from ~1,800 m, "scale down progressively" to ~0.45 by 6,000 m,
-// keep shrinking slightly and alpha-fade out across 7,500→9,500 m, and are
-// fully hidden above that ("just the icons" at the highest zooms).
 export const CCTV_CARD_SCALE_FULL_M = 1_800;
 export const CCTV_CARD_SCALE_MID_M = 6_000;
 export const CCTV_CARD_FADE_START_M = 7_500;
@@ -71,17 +22,14 @@ export const CCTV_CARD_FADE_END_M = 9_500;
 export const CCTV_CARD_SCALE_AT_MID = 0.45;
 export const CCTV_CARD_SCALE_MIN = 0.35;
 
-// ─── Frame-fetch pacing (owner field-test finding 3, 2026-07-29) ────────────
-/** Steady-state global gate: one card-frame fetch per second. */
 export const CCTV_CARD_FETCH_STEADY_SPACING_MS = 1_000;
-/** Cold-fill burst spacing between fetch launches. */
+
 export const CCTV_CARD_FETCH_BURST_SPACING_MS = 250;
-/** Cold-fill burst max concurrent in-flight fetches. */
+
 export const CCTV_CARD_FETCH_BURST_LIMIT = 4;
 
-/** Distance fade: full inside 70%, gone past this (metro scale stays live). */
 const FADE_DISTANCE_M = 150000;
-/** Base per-camera retry spacing; doubles per consecutive failure. */
+
 const RETRY_BASE_MS = 15_000;
 const RETRY_MAX_MS = 5 * 60 * 1000;
 
@@ -95,19 +43,6 @@ export const CCTV_THUMBNAIL_ALTITUDE_SCALE = Object.freeze({
   smoothToMid: true,
 });
 
-// ─── Pure helpers (exported for unit tests — no Cesium, no DOM) ────────────
-
-/**
- * Returns whether an ambient card anchor is outside the protected top HUD
- * band. A user-pinned hover card may intentionally enter the band because it
- * is temporary and requested; persistent ambient cards yield to the HUD.
- *
- * @param {Object} input
- * @param {number} input.sy - Anchor Y in CSS pixels.
- * @param {number} input.viewH - Viewport height in CSS pixels.
- * @param {boolean} [input.pinned=false]
- * @returns {boolean}
- */
 export function isCctvCardAnchorSafe({ sy, viewH, pinned = false } = {}) {
   if (pinned) return Number.isFinite(sy);
   if (!Number.isFinite(sy) || !Number.isFinite(viewH) || viewH <= 0) return false;
@@ -115,17 +50,6 @@ export function isCctvCardAnchorSafe({ sy, viewH, pinned = false } = {}) {
   return sy >= safeTop;
 }
 
-/**
- * Greedy nearest-first screen-space declutter over LOD-selected candidates
- * (the vessel/FIRMS min-separation idiom): accept a candidate only when its
- * anchor keeps `minSepPx` from every already-accepted anchor, so cards never
- * pile onto each other or bury neighboring camera icons.
- * @param {Array<{id:string,sx:number,sy:number,distanceKm:number}>} candidates
- * @param {Object} [options]
- * @param {number} [options.minSepPx]
- * @param {number} [options.limit]
- * @returns {string[]} Accepted ids, nearest-first.
- */
 export function declutterCctvCards(candidates, { minSepPx = CCTV_CARD_MIN_SEP_PX, limit = Infinity } = {}) {
   const valid = (Array.isArray(candidates) ? candidates : [])
     .filter((c) => c && typeof c.id === 'string' && c.id
@@ -149,24 +73,12 @@ export function declutterCctvCards(candidates, { minSepPx = CCTV_CARD_MIN_SEP_PX
   return acceptedIds;
 }
 
-/**
- * Altitude-driven card scale + opacity (owner field-test finding 5,
- * 2026-07-29 — curve constants above). Piecewise, monotonic non-increasing
- * in both channels:
- *   - ≤1,800 m: full size, fully opaque.
- *   - 1,800→6,000 m: smoothstep shrink 1.0 → 0.45 (opaque).
- *   - 6,000→9,500 m: slight continued linear shrink 0.45 → 0.35; opaque
- *     until 7,500 m, then a linear alpha fade to 0 at 9,500 m.
- *   - ≥9,500 m: fully hidden (alpha 0) — entries may persist, nothing paints.
- * @param {number} cameraHeightM - Viewer camera height above the ellipsoid.
- * @returns {{scale:number, alpha:number}}
- */
 export function cardScaleForAltitude(cameraHeightM) {
   const h = Number.isFinite(cameraHeightM) ? Math.max(0, cameraHeightM) : 0;
   if (h <= CCTV_CARD_SCALE_FULL_M) return { scale: 1, alpha: 1 };
   if (h <= CCTV_CARD_SCALE_MID_M) {
     const t = (h - CCTV_CARD_SCALE_FULL_M) / (CCTV_CARD_SCALE_MID_M - CCTV_CARD_SCALE_FULL_M);
-    const s = t * t * (3 - 2 * t); // smoothstep — no visible kink at either end
+    const s = t * t * (3 - 2 * t);
     return { scale: 1 + (CCTV_CARD_SCALE_AT_MID - 1) * s, alpha: 1 };
   }
   const t = Math.min(1, (h - CCTV_CARD_SCALE_MID_M) / (CCTV_CARD_FADE_END_M - CCTV_CARD_SCALE_MID_M));
@@ -177,21 +89,6 @@ export function cardScaleForAltitude(cameraHeightM) {
   return { scale, alpha };
 }
 
-/**
- * Cold-fill burst pacing policy (owner field-test finding 3, 2026-07-29), as
- * a pure decision so the pacer tick stays trivially testable. While any
- * selected card still lacks its FIRST frame (`coldFill`), up to
- * `CCTV_CARD_FETCH_BURST_LIMIT` fetches may be in flight with
- * `CCTV_CARD_FETCH_BURST_SPACING_MS` between launches; once every selected
- * card has a first frame the layer drops back to the steady-state global
- * gate (single in-flight fetch, one launch per second — an in-flight fetch
- * still blocks the tick, so slow responses only lower the rate).
- * @param {Object} [input]
- * @param {boolean} [input.coldFill] - A selected card lacks its first frame.
- * @param {number} [input.inFlight] - Current in-flight fetch count.
- * @param {number} [input.sinceLastLaunchMs] - Ms since the last fetch launch.
- * @returns {{mode:('burst'|'steady'), launch:boolean}}
- */
 export function cardFetchPolicy({ coldFill = false, inFlight = 0, sinceLastLaunchMs = Infinity } = {}) {
   if (coldFill) {
     return {
@@ -206,27 +103,10 @@ export function cardFetchPolicy({ coldFill = false, inFlight = 0, sinceLastLaunc
   };
 }
 
-/**
- * Creates an empty per-camera frame slot. Slots are STABLE objects — card
- * entries reference them directly, and fetch results are Object.assign-ed
- * onto them (via applyFrameResult) so the renderer sees new frames without
- * an entry rebuild.
- * @returns {{frame:*, stamp:number, failCount:number, lastAttemptAt:number}}
- */
 export function createFrameSlot() {
   return { frame: null, stamp: 0, failCount: 0, lastAttemptAt: 0 };
 }
 
-/**
- * The no-flicker persistence rule, as a pure state transition. A successful
- * fetch replaces the frame and stamps it; a FAILED fetch keeps the previous
- * frame and stamp untouched (the drawn card persists) and only bumps the
- * failure count for retry backoff.
- * @param {{frame:*, stamp:number, failCount:number, lastAttemptAt:number}} prev
- * @param {{ok:boolean, frame?:*}} result
- * @param {number} nowMs
- * @returns {{frame:*, stamp:number, failCount:number, lastAttemptAt:number}}
- */
 export function applyFrameResult(prev, result, nowMs) {
   const base = prev || createFrameSlot();
   if (result?.ok && result.frame) {
@@ -240,26 +120,11 @@ export function applyFrameResult(prev, result, nowMs) {
   };
 }
 
-/**
- * Per-camera attempt spacing: a base gap between attempts, doubling per
- * consecutive failure, capped (a dead source settles at one try per 5 min).
- * @param {number} failCount
- * @returns {number}
- */
 export function frameRetryDelayMs(failCount) {
   const fails = Math.max(0, Number(failCount) || 0);
   return Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** fails);
 }
 
-/**
- * Whether a frame fetch should be attempted for a slot: the slot must be
- * stale against its source cadence (or never filled), and past the retry
- * spacing since its last attempt.
- * @param {{stamp:number, failCount:number, lastAttemptAt:number}|null} slot
- * @param {number} refreshMs - Source cadence (staticFrameRefreshMs).
- * @param {number} nowMs
- * @returns {boolean}
- */
 export function frameFetchDue(slot, refreshMs, nowMs) {
   if (!slot) return false;
   const stale = !(slot.stamp > 0) || nowMs - slot.stamp >= refreshMs;
@@ -268,16 +133,6 @@ export function frameFetchDue(slot, refreshMs, nowMs) {
   return nowMs - slot.lastAttemptAt >= frameRetryDelayMs(slot.failCount);
 }
 
-/**
- * Plans the bounded-LRU prune of the thumbnail cache: live card ids are
- * NEVER dropped (their persisted frames are the no-flicker guarantee, grace
- * included); beyond them the newest-stamped slots fill the cap and the rest
- * are dropped.
- * @param {Array<{id:string, stamp:number}>} slots - Cached slot ids + stamps.
- * @param {Iterable<string>} keepIds - Live card ids (selection + grace).
- * @param {number} [cap]
- * @returns {string[]} Ids to drop from the cache.
- */
 export function planFrameCachePrune(slots, keepIds, cap = CCTV_FRAME_CACHE_MAX) {
   const keep = new Set(keepIds);
   const spare = (Array.isArray(slots) ? slots : [])
@@ -287,22 +142,6 @@ export function planFrameCachePrune(slots, keepIds, cap = CCTV_FRAME_CACHE_MAX) 
   return spare.slice(capacity).map((slot) => slot.id);
 }
 
-/**
- * Build the normalized source-side presentation for one CCTV thumbnail. The
- * stable frame slot is passed by reference; the host reads `slot.frame` on
- * every paint, so a successful fetch appears without rebuilding the entry and
- * a failed fetch cannot clear the last successful pixels.
- * @param {object} input
- * @param {string} input.id
- * @param {object} input.position
- * @param {string} input.title
- * @param {{frame:*,stamp:number}} input.frameSlot
- * @param {number} [input.rank=0]
- * @param {boolean} [input.pinned=false]
- * @param {boolean} [input.active=false]
- * @param {number} [input.gapPx=16]
- * @returns {object}
- */
 export function createCctvThumbnailOverlayEntry({
   id,
   position,
@@ -344,16 +183,9 @@ export function createCctvThumbnailOverlayEntry({
     gapPx: hostGap,
     leaderOffsetPx: Math.max(2, hostGap - 6),
     verticalOnly: true,
-    // CCTV shipped as a STATELESS per-frame rebuild: cards popped in and out on
-    // the frame the geometry said so, and above/below was re-decided from
-    // geometry every frame with no memory. Opting out of the shared arbiter's
-    // min-lifetime, re-entry cooldown, fades and sticky corner restores that
-    // feel — the hysteresis is what produced sticky mid-screen below-placements
-    // and the ~1.5 s delay before a card could come back after a nadir sweep.
+
     stateless: true,
-    // The shipped per-frame pass rejected cards whose ANCHORS were closer than
-    // this (scaled with the card). Rectangle overlap alone let them stack about
-    // twice as densely, because the leader gap does not shrink with the card.
+
     minAnchorSeparationPx: CCTV_CARD_MIN_SEP_PX,
     viewportMargin: 4,
     viewportPadding: 60,

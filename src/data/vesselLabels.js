@@ -1,23 +1,15 @@
-/**
- * @module vesselLabels
- * @description AIS type formatting and shared world-overlay policy retained
- * after the vessel cards moved out of their dedicated canvas renderer.
- */
+
 
 export const VESSEL_OVERLAY_SOURCE_ID = 'ais-live-vessels';
-/** Existing selector grid size; one ambient winner is retained per cell. */
+
 export const VESSEL_LABEL_GRID_PX = 118;
-/** Existing environment-default ceiling for ambient vessel rows. */
+
 export const VESSEL_DEFAULT_LABEL_LIMIT = 900;
-/** Existing configured absolute ceiling; viewport grid demand is usually lower. */
+
 export const VESSEL_OVERLAY_MAX_COHORT = VESSEL_DEFAULT_LABEL_LIMIT;
-/** Existing ambient vessel-card distance fade reaches zero at 5000 km. */
+
 export const VESSEL_CARD_FADE_DISTANCE_M = 5_000_000;
 
-/**
- * AIS type family → chevron hue + card accent. Single source of truth for
- * vessel type colors so billboard chevrons and host cards cannot drift apart.
- */
 const TYPE_STYLES = [
   { pattern: /tanker/i, css: '#ffb347', accent: '255, 179, 71' },
   { pattern: /cargo|container|bulk|carrier/i, css: '#39d5ff', accent: '57, 213, 255' },
@@ -37,12 +29,6 @@ const NUMERIC_TYPE_FAMILIES = {
   4: 'HIGH-SPEED', 6: 'PASSENGER', 7: 'CARGO', 8: 'TANKER', 9: 'OTHER',
 };
 
-/**
- * Resolve an AIS type to display text: bare numeric ship-type codes map to
- * family names ("71" → "CARGO"); text types pass through unchanged.
- * @param {string} type Raw AIS type.
- * @returns {string}
- */
 export function normalizeVesselType(type) {
   const text = String(type || '').trim();
   if (!text || !/^\d{1,2}$/.test(text)) return text;
@@ -52,12 +38,10 @@ export function normalizeVesselType(type) {
   return NUMERIC_TYPE_FAMILIES[Math.floor(code / 10)] || 'OTHER';
 }
 
-/** AIS ship type → CSS hex hue for the billboard chevron. */
 export function vesselTypeCss(type) {
   return styleForType(type).css;
 }
 
-/** AIS ship type → "r, g, b" accent string for the host card. */
 export function accentForVesselType(type) {
   return styleForType(type).accent;
 }
@@ -67,15 +51,6 @@ function styleForType(type) {
   return TYPE_STYLES.find((entry) => entry.pattern.test(text)) || DEFAULT_STYLE;
 }
 
-/**
- * Derive the source's ambient cohort from the shipped selector grid. This is
- * an upper bound; the existing greedy 150 px separation usually yields fewer.
- * Selected vessels are protected and do not consume this budget.
- * @param {number} width CSS viewport width.
- * @param {number} height CSS viewport height.
- * @param {number} [rowLimit=900] Configured source row ceiling.
- * @returns {number}
- */
 export function vesselOverlayCohortLimit(width, height, rowLimit = VESSEL_DEFAULT_LABEL_LIMIT) {
   const w = Number(width);
   const h = Number(height);
@@ -85,14 +60,6 @@ export function vesselOverlayCohortLimit(width, height, rowLimit = VESSEL_DEFAUL
   return Math.min(VESSEL_OVERLAY_MAX_COHORT, Math.floor(requested), gridCapacity);
 }
 
-/**
- * Add host-owned layout, fade, collision and paint-lane fields to a formatted
- * vessel card. Ambient and selected cards share `ambient-card`, so the host's
- * protected selected rectangle excludes ambient cards while bypassing quotas.
- * @param {Object} card Source-formatted vessel card.
- * @param {number} [fadeDistance=5000000] Ambient distance-fade endpoint.
- * @returns {Object}
- */
 export function applyVesselOverlayPolicy(card, fadeDistance = VESSEL_CARD_FADE_DISTANCE_M) {
   const selected = card?.selected === true;
   const rawGap = Number(card?.gapPx) || 10;
@@ -112,7 +79,7 @@ export function applyVesselOverlayPolicy(card, fadeDistance = VESSEL_CARD_FADE_D
     edgeFade: 'keyhole',
     horizonCull: true,
     terrainOcclusion: false,
-    // Only MMSI-keyed cards can resolve back to one actionable vessel.
+
     interactive: card?.actionable === true,
   };
 }

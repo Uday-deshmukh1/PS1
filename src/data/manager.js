@@ -64,11 +64,6 @@ function refreshFailureFromStats(stats, label) {
   return null;
 }
 
-/**
- * Normalize heterogeneous layer stats into one honest control-chip state.
- * @param {object|null} stats Layer getStats() result.
- * @returns {'nominal'|'loading'|'degraded'|'stale'|'fallback'|'unavailable'} Feed state.
- */
 export function layerFeedState(stats = {}) {
   const state = stats || {};
   const status = typeof state.status === 'string' ? state.status.toLowerCase() : '';
@@ -85,10 +80,7 @@ export function layerFeedState(stats = {}) {
     return 'unavailable';
   }
   if (state.loading) return 'loading';
-  // Guidance states ask the user to act (zoom in, run a search) — normal
-  // operation, not feed faults. One honesty carve-out: layers keep their
-  // rendered records through the guidance state, so a genuinely stale cache
-  // still reads STALE; a guidance prompt alone never reads DEGRADED.
+
   if (['zoom-in', 'empty', 'idle'].includes(status)) {
     return state.stale ? 'stale' : 'nominal';
   }
@@ -111,14 +103,10 @@ export function layerFeedState(stats = {}) {
   return 'nominal';
 }
 
-/**
- * DataLayerManager — Manages registration, toggling, and update loops
- * for real-time data overlays on the CesiumJS globe.
- */
 export class DataLayerManager {
   constructor(viewer, { allowQaRegistration = false } = {}) {
     this.viewer = viewer;
-    this.layers = new Map(); // id → { module, enabled, initialized, intervalId, lifecycleState, lifecycleUncertain }
+    this.layers = new Map();
     this._listeners = new Set();
     this._visibilityRequestListeners = new Set();
     this._beforeDestroyListeners = new Set();
@@ -136,7 +124,6 @@ export class DataLayerManager {
     this._registerLayer(layerModule);
   }
 
-  /** Register a synthetic layer after sealing in an explicitly dev-enabled manager. */
   registerForQa(layerModule) {
     if (!this._allowQaRegistration || !this._registrationsFinalized) {
       throw new Error('QA layer registration is not authorized');
@@ -146,7 +133,6 @@ export class DataLayerManager {
     return layerModule.id;
   }
 
-  /** Destroy a layer previously registered through the dev QA seam. */
   async unregisterForQa(layerId) {
     if (!this._allowQaRegistration || !this._qaLayerIds.has(layerId)) return false;
     const destroyed = await this.destroyLayer(layerId);
@@ -166,56 +152,35 @@ export class DataLayerManager {
       enabled: false,
       initialized: false,
       intervalId: null,
-      // Periodic data refreshes are manager-owned work, independent from the
-      // authoritative enable/disable lifecycle above. Every registered layer
-      // receives the same normalized presentation contract even when its own
-      // getStats() omits loading fields.
+
       refreshing: false,
       refreshEpoch: 0,
       managerRefreshError: null,
-      // `enabled` is authoritative settled visibility. Awaited lifecycle work
-      // is reported separately so callers never mistake activation for ON or
-      // teardown for OFF before the transaction settles.
+
       lifecycleState: 'disabled',
-      // A lifecycle rejection can leave the module's real state unknowable.
-      // Keep the conservative public state, but do not let setEnabled() treat
-      // that state as settled until the requested lifecycle is reconciled.
+
       lifecycleUncertain: false,
-      // Absolute setEnabled() calls own a monotonic intent lane separate from
-      // relative toggle() calls. A newer request can abort lifecycle work that
-      // is already inside this entry's serialized queue, while the epoch keeps
-      // older queued requests from starting after they have been superseded.
+
       visibilityIntentEpoch: 0,
       visibilityIntentEnabled: false,
       visibilityIntentOrigin: 'programmatic',
       activeVisibilityIntent: null,
       latestQueuedAbsoluteIntent: null,
       pendingVisibilityAdoptionEpoch: 0,
-      // Exact absolute-intent completions are retained in a small bounded map.
-      // Context transactions use these records to adopt a named successor
-      // without guessing from mutable lifecycle state during listener re-entry.
+
       visibilityIntentRecords: new Map(),
       visibilityIntentFailures: new Map(),
       paramsIntentEpoch: 0,
       paramsIntentOrigin: 'programmatic',
-      // Teardown owns the layer from its synchronous entry boundary. New
-      // visibility work is refused while destroy drains and cleans up earlier
-      // intents, so no request can publish settled state into a dying entry.
+
       destroying: false,
-      // Clear All reserves its complete target set synchronously before any
-      // per-layer teardown begins. A later absolute request supersedes this
-      // reservation by advancing visibilityIntentEpoch.
+
       clearVisibilityReservation: null,
-      // Promise chain that serializes toggle() calls for THIS entry. Without it
-      // a second toggle during the awaited init()/first-update() of the first
-      // interleaves: the disable branch runs while enable is mid-flight, the
-      // interval is armed after the user already turned the layer off, and a
-      // subsequent enable arms a SECOND interval → 2× poll → OpenSky 429 (M1).
+
       toggleChain: Promise.resolve(),
     });
   }
 
-  /** Seal registration and prove each production layer has one share disposition. */
   finalizeRegistrations(serializationRegistry) {
     if (this._registrationsFinalized) throw new Error('Data-layer registrations are already finalized');
     if (!Array.isArray(serializationRegistry)) throw new Error('Layer serialization registry must be an array');
@@ -308,16 +273,9 @@ export class DataLayerManager {
     let failure = null;
     try {
       result = await entry.module.update(this.viewer, { signal });
-      // Poll-tick entity refreshes don't auto-render in idle mode. Fires on
-      // any non-throwing update — a rejected/partial refresh may still have
-      // mutated scene state. (perf wave 2; moved into _runPeriodicUpdate
-      // when main normalized the update loop behind _armUpdateLoop)
+
       governorRequestRender(`layer-tick:${layerId}`);
-      // A poll tick can REPLACE what a layer exposes as detectable. Detection
-      // pulls that set per paint but re-solves on a private throttle, so the one
-      // frame requested above could be spent on a paint that declines to
-      // re-solve — leaving the previous contact labelled and the new one not,
-      // with nothing left to ask for another frame. (perf wave 2 follow-up)
+
       markDetectionSourcesChanged(`layer-tick:${layerId}`);
       if (result === false) failure = lifecycleRejectedError(layerId, 'refresh');
       if (!failure) failure = refreshFailureFromStats(this._moduleStats(entry), entry.module.name || layerId);
@@ -378,16 +336,6 @@ export class DataLayerManager {
     return result !== false;
   }
 
-  /**
-   * Request one fresh update for an already-enabled layer. If the periodic
-   * loop currently owns a refresh, wait for it to settle and then run a new
-   * update so viewport-dependent callers do not reuse work started for the
-   * prior camera location.
-   * @param {string} layerId Registered layer id.
-   * @param {object} [options] Refresh authority.
-   * @param {AbortSignal|null} [options.signal] Caller cancellation authority.
-   * @returns {Promise<boolean>} True only when the requested fresh update settles successfully.
-   */
   async refreshLayer(layerId, { signal = null } = {}) {
     const entry = this.layers.get(layerId);
     if (
@@ -435,11 +383,6 @@ export class DataLayerManager {
     return this._runPeriodicUpdate(layerId, entry, { signal });
   }
 
-  /**
-   * Refresh one enabled tracked layer at the destination, then let that layer
-   * decide whether the requested ID was present in an authoritative snapshot.
-   * Lifecycle success alone is deliberately insufficient for this decision.
-   */
   async resolveLayerTrackingTarget(layerId, targetId, {
     signal = null,
     origin = 'share-restore',
@@ -540,10 +483,7 @@ export class DataLayerManager {
   toggle(layerId, { origin = 'programmatic', notificationToken = null } = {}) {
     const entry = this.layers.get(layerId);
     if (!entry || entry.destroying) return Promise.resolve(false);
-    // A relative user action still needs the same revocable authority as an
-    // absolute request. Invert the effective (latest-intent) state now, then
-    // let the absolute-intent lane serialize and cancel obsolete lifecycle
-    // work. This also makes two rapid toggles deterministically mean ON, OFF.
+
     return this._setEnabledWithIntent(layerId, !this.isEffectivelyEnabled(layerId), {
       origin,
       notificationToken,
@@ -639,16 +579,10 @@ export class DataLayerManager {
       if (!isSuperseded()) {
         entry.pendingVisibilityAdoptionEpoch = 0;
         this._settleLifecycle(entry);
-        // setLifecyclePresentation() is synchronous and may notify a
-        // subscriber that immediately issues a newer absolute request. Re-read
-        // the epoch after that callback boundary before treating settlement as
-        // owned by this transaction.
+
         if (!isSuperseded()) return true;
       }
-      // Cleanup belongs to the obsolete transaction, so retain the actual
-      // conservative state but keep presentation transitional/hidden. The
-      // latest queued absolute request will reconcile or adopt it and alone
-      // publish settled visibility under its own origin.
+
       entry.lifecycleState = entry.visibilityIntentEnabled ? 'enabling' : 'disabling';
       entry.pendingVisibilityAdoptionEpoch = entry.visibilityIntentEpoch;
       this._syncModuleLifecyclePresentation(entry);
@@ -688,13 +622,10 @@ export class DataLayerManager {
       desiredState ? 'enabling' : 'disabling',
     );
     if (!desiredState) {
-      // Disable
+
       this._invalidateRefresh(layerId, entry, 'layer-disabled');
       const finishCancelledDisable = async (phase = 'disable', resourceAbort = false) => {
-        // The module may already have completed its disable work, so compensate
-        // inside this serialized manager transaction. Restore ON only after a
-        // successful enable; otherwise remain truthfully OFF and let the next
-        // setEnabled(true) perform real lifecycle work.
+
         let compensated = false;
         let compensationError = null;
         try {
@@ -714,9 +645,7 @@ export class DataLayerManager {
             console.warn(`[Data] ${layerId} cancelled-disable final cleanup error:`, error);
           }
         }
-        // A failed enable may have partially activated the module. Only record
-        // OFF when a subsequent disable positively confirms cleanup; otherwise
-        // retain ON as the conservative authoritative state.
+
         entry.enabled = compensated || !cleanupConfirmed;
         entry.lifecycleUncertain = !compensated && !cleanupConfirmed;
         settleLifecycle();
@@ -751,8 +680,7 @@ export class DataLayerManager {
         if (signal?.aborted || isAbortError(e)) {
           return finishCancelledDisable('disable', isAbortError(e) && !signal?.aborted);
         }
-        // Fail closed: the module may still be polling or rendering, so keep
-        // the manager's authoritative state enabled and preserve its interval.
+
         entry.enabled = true;
         entry.lifecycleUncertain = true;
         settleLifecycle();
@@ -776,17 +704,14 @@ export class DataLayerManager {
       entry.lifecycleUncertain = false;
       if (!settleLifecycle() || signal?.aborted) return finishCancelledDisable('settle');
     } else {
-      // Enable
+
       let abortCleanup = null;
       const cancelEnable = () => {
         if (entry.intervalId) {
           clearInterval(entry.intervalId);
           entry.intervalId = null;
         }
-        // Disable immediately so modules with their own AbortController (Radio)
-        // cancel pending update work at the same turn boundary. A second
-        // disable after the current lifecycle await settles closes the race
-        // where an asynchronous enable finishes after this callback.
+
         try {
           abortCleanup = Promise.resolve(entry.module.disable(this.viewer)).catch((error) => {
             console.warn(`[Data] ${layerId} cancelled-enable cleanup error:`, error);
@@ -798,9 +723,7 @@ export class DataLayerManager {
         }
       };
       const finishCancelledEnable = async (phase, resourceAbort = false) => {
-        // A resource-local AbortError settles this transaction without
-        // aborting the caller's signal. Release that signal's listener now so
-        // a later abort cannot revoke a successful retry.
+
         signal?.removeEventListener('abort', cancelEnable);
         if (entry.intervalId) {
           clearInterval(entry.intervalId);
@@ -902,7 +825,6 @@ export class DataLayerManager {
       }
       if (signal?.aborted) return finishCancelledEnable('enable');
 
-      // First update immediately
       this._setVisibilityIntentPhase(entry, intentEpoch, 'update');
       try {
         const updated = await entry.module.update(this.viewer, { signal });
@@ -921,24 +843,18 @@ export class DataLayerManager {
       this._setVisibilityIntentPhase(entry, intentEpoch, 'settle');
       if (!settleLifecycle() || signal?.aborted) return finishCancelledEnable('settle');
 
-      // Always clear any stale interval before assigning a new one, so we never
-      // orphan a running timer and end up double-polling.
       if (entry.intervalId) {
         clearInterval(entry.intervalId);
         entry.intervalId = null;
       }
 
-      // Manager-owned periodic refresh work has one normalized loading/error
-      // contract. Camera-driven layers may keep updateInterval=0 and opt into
-      // a slower data fetch with refreshInterval.
       this._armUpdateLoop(layerId, entry);
       signal?.removeEventListener('abort', cancelEnable);
     }
 
     this._refreshTogglePanel();
     governorRequestRender('layer-visibility');
-    // Same reason as the poll tick: a layer appearing or disappearing changes
-    // the detectable set wholesale, and the solve behind it has to be re-run.
+
     markDetectionSourcesChanged('layer-visibility');
     this._notifyListeners({
       type: 'visibility',
@@ -951,10 +867,6 @@ export class DataLayerManager {
     return true;
   }
 
-  /**
-   * Ensure a layer is in the requested enabled/disabled state.
-   * Deterministic helper for scripted scene playback.
-   */
   setEnabled(layerId, shouldEnable, {
     origin = 'programmatic',
     signal = null,
@@ -967,10 +879,6 @@ export class DataLayerManager {
     }).promise;
   }
 
-  /**
-   * Internal absolute-visibility request with an exact intent handle.
-   * The ordinary setEnabled() promise remains the public control contract.
-   */
   _setEnabledWithIntent(layerId, shouldEnable, {
     origin = 'programmatic',
     signal = null,
@@ -1003,10 +911,7 @@ export class DataLayerManager {
       if (entry.visibilityIntentRecords.size <= 16) break;
       if (recordEpoch !== intentEpoch && record.completed) entry.visibilityIntentRecords.delete(recordEpoch);
     }
-    // Relative toggle historically exposes its will-change edge while the
-    // settled/effective snapshot is still the pre-click state. Preserve that
-    // Context capture boundary, but reserve the epoch first so a re-entrant
-    // listener can still supersede this request authoritatively.
+
     if (notifyWillChangeBeforeEffective) {
       this._notifyListeners({
         type: 'visibility-will-change',
@@ -1017,10 +922,7 @@ export class DataLayerManager {
         ...(notificationToken ? { notificationToken } : {}),
       });
     }
-    // Effective visibility must follow the NEWEST absolute intent from the
-    // synchronous moment it is requested — the superseded transaction's
-    // cleanup updates lifecycleState later, and Context capture can run in
-    // between. Cleared by this request's own queue turn when it finishes.
+
     if (entry.visibilityIntentEpoch === intentEpoch) {
       entry.latestQueuedAbsoluteIntent = { intentEpoch, enabled: desiredState };
     }
@@ -1032,14 +934,9 @@ export class DataLayerManager {
       intentEpoch,
       ...(notificationToken ? { notificationToken } : {}),
     });
-    // Advance absolute intent before aborting so the obsolete transaction's
-    // cleanup can defer settlement to this exact latest epoch. Supersede even
-    // a same-target request: its newer origin may carry explicit user intent
-    // that must own the eventual persistence-bearing visibility event.
+
     entry.activeVisibilityIntent?.controller.abort(SUPERSEDED_VISIBILITY_INTENT);
-    // The idempotency check belongs inside the same per-layer queue as toggle.
-    // Checking before enqueueing lets two simultaneous setEnabled(true) calls
-    // both observe OFF and accidentally perform enable-then-disable (M6).
+
     const releaseQueuedIntent = () => {
       if (entry.latestQueuedAbsoluteIntent?.intentEpoch === intentEpoch) {
         entry.latestQueuedAbsoluteIntent = null;
@@ -1068,10 +965,7 @@ export class DataLayerManager {
           this._settleLifecycle(entry);
           this._refreshTogglePanel();
         }
-        // Every accepted absolute request has one authoritative terminal
-        // outcome. Even when it is aborted before its queue turn and no
-        // adoption is pending, publish cancellation and populate the exact
-        // intent record used by waiters.
+
         this._notifyListeners({
           ...requestedChange,
           type: 'visibility-cancelled',
@@ -1084,16 +978,10 @@ export class DataLayerManager {
         && entry.enabled === desiredState
         && !entry.lifecycleUncertain
       ) {
-        // Adoption publishes a successful settled visibility, so it must pass
-        // the same guards a fresh transition would — a guard installed after
-        // the superseded transaction started (e.g. an exclusive Context mode)
-        // must be able to veto the adopted state, not just future requests.
+
         const adoptionBlockReason = await this._visibilityBlockReason(requestedChange);
         if (intentEpoch !== entry.visibilityIntentEpoch) {
-          // The guard is an async boundary. A newer intent can arrive while it
-          // is pending, so this adoption needs the same exact terminal envelope
-          // as every other superseded phase. Context follows these successor
-          // fields instead of guessing from mutable manager state.
+
           if (entry.pendingVisibilityAdoptionEpoch === intentEpoch) {
             entry.pendingVisibilityAdoptionEpoch = entry.visibilityIntentEpoch;
           }
@@ -1124,15 +1012,7 @@ export class DataLayerManager {
           entry.pendingVisibilityAdoptionEpoch = 0;
           this._refreshTogglePanel();
           if (entry.enabled === desiredState) {
-            // The guard forbids the very state the superseded transaction's
-            // cleanup left behind. Reconcile through the ordinary lifecycle to
-            // the guard-respecting opposite — but the CALLER's request stays
-            // unfulfilled either way. Ordering matters: the compensation
-            // registers as the active intent AND takes over the queued-intent
-            // record BEFORE the blocked event is announced, so a listener that
-            // re-enters setEnabled() during the callback has a live intent to
-            // abort and observes the reconciliation target as effective
-            // visibility, not the refused request.
+
             const compensationController = new AbortController();
             const compensationIntent = {
               intentEpoch,
@@ -1146,9 +1026,7 @@ export class DataLayerManager {
               type: 'visibility-blocked',
               reason: adoptionBlockReason,
             });
-            // The callback may have superseded this turn. The newest intent
-            // owns reconciliation now — defer exactly like an obsolete
-            // transaction instead of installing an already-doomed compensation.
+
             if (
               intentEpoch !== entry.visibilityIntentEpoch
               || compensationController.signal.aborted
@@ -1203,13 +1081,7 @@ export class DataLayerManager {
         return true;
       }
       if (entry.enabled === desiredState && !entry.lifecycleUncertain) {
-        // Idempotent exit — but an aborted predecessor (e.g. a compensation
-        // cancelled before its first transition) may have left a stale
-        // transitional presentation. State and intent agree here, so settle
-        // the presentation rather than orphaning ENABLING/DISABLING forever.
-        // Publish the accepted absolute intent even when lifecycle work is a
-        // no-op: a newer explicit origin can own Context/persistence behavior
-        // without redundantly re-enabling the module.
+
         if (entry.lifecycleState === 'enabling' || entry.lifecycleState === 'disabling') {
           this._settleLifecycle(entry);
         }
@@ -1251,9 +1123,7 @@ export class DataLayerManager {
       try {
         return await runIntentTurn();
       } finally {
-        // This turn no longer owns queued-intent effective visibility —
-        // either it settled, or a newer epoch superseded it (that epoch's
-        // own record already replaced this one).
+
         releaseQueuedIntent();
       }
     });
@@ -1303,17 +1173,11 @@ export class DataLayerManager {
     return { intentEpoch, promise };
   }
 
-  /** Wait for one exact absolute visibility intent to complete. */
   async _waitForVisibilityIntent(layerId, intentEpoch) {
     const record = this.layers.get(layerId)?.visibilityIntentRecords?.get(intentEpoch);
     return record ? record.settled : null;
   }
 
-  /**
-   * Follow one restore request through any explicit superseding intent chain.
-   * The newest named successor must reach a terminal state before restore can
-   * judge the layer; an obsolete caller boolean is never sufficient.
-   */
   async _waitForAuthoritativeVisibilityIntent(layerId, intentEpoch) {
     const entry = this.layers.get(layerId);
     if (!entry || !Number.isInteger(intentEpoch)) return null;
@@ -1332,16 +1196,8 @@ export class DataLayerManager {
     return outcome;
   }
 
-  /**
-   * The layer's effective visibility target: settled state, unless awaited
-   * lifecycle work (or a superseded transaction awaiting adoption) is moving
-   * it — an ENABLING layer is effectively ON and a DISABLING layer is
-   * effectively OFF, regardless of which side has settled.
-   */
   _effectiveEnabled(entry) {
-    // Newest-intent-wins: an absolute request owns effective visibility from
-    // the synchronous moment it is made, even while a superseded transaction
-    // has not yet updated lifecycleState.
+
     if (
       entry.clearVisibilityReservation
       && entry.visibilityIntentEpoch === entry.clearVisibilityReservation.intentEpoch
@@ -1352,25 +1208,11 @@ export class DataLayerManager {
     return entry.enabled;
   }
 
-  /**
-   * Whether a layer is effectively enabled, counting in-flight transitions as
-   * their target state. Context capture/isolation must use THIS (not the
-   * settled `isEnabled()`) so a layer mid-activation is isolated and
-   * snapshotted as ON, and a layer honoring a user's in-flight OFF is not
-   * snapshotted (and later restored) as ON.
-   * @param {string} layerId Registered layer identifier.
-   * @returns {boolean}
-   */
   isEffectivelyEnabled(layerId) {
     const entry = this.layers.get(layerId);
     return entry ? this._effectiveEnabled(entry) : false;
   }
 
-  /**
-   * Snapshot the exact set of registered layers the user currently intends
-   * enabled, counting in-flight transitions as their target state.
-   * @returns {Set<string>} A detached set safe for later restoration.
-   */
   getEnabledLayerIds() {
     return new Set(
       [...this.layers]
@@ -1379,18 +1221,6 @@ export class DataLayerManager {
     );
   }
 
-  /**
-   * Turn off every layer whose latest authoritative intent is currently ON.
-   * Reverse registration order lets dependents settle their teardown before
-   * an earlier-registered dependency receives its final OFF intent. Each layer
-   * keeps its normal latest-intent manager authority, so a newer direct request
-   * can supersede this batch without being overwritten by a retry loop.
-   *
-   * @param {object} [options] Clear transition options.
-   * @param {string} [options.origin='user'] Visibility-event origin.
-   * @param {symbol|null} [options.notificationToken] Shared notification owner.
-   * @returns {Promise<{targetIds:string[],items:object[],clearedIds:string[],notClearedIds:string[]}>}
-   */
   async clearSelectedLayers({ origin = 'user', notificationToken = null } = {}) {
     const clearBatchId = Symbol('clear-selected-layers');
     const targets = [...this.layers]
@@ -1400,10 +1230,7 @@ export class DataLayerManager {
         intentEpoch: entry.visibilityIntentEpoch,
       }))
       .reverse();
-    // Reserve the whole batch before the first awaited OFF. This makes Clear
-    // All's global OFF authority observable synchronously while preserving
-    // reverse-order lifecycle teardown. Any later absolute intent advances
-    // the epoch and therefore owns that layer instead.
+
     for (const { layerId, intentEpoch } of targets) {
       const entry = this.layers.get(layerId);
       if (entry) entry.clearVisibilityReservation = { clearBatchId, intentEpoch };
@@ -1466,21 +1293,6 @@ export class DataLayerManager {
     };
   }
 
-  /**
-   * Restore the exact enabled set captured before a focused mode took over.
-   * Each transition uses the normal serialized lifecycle and visibility event
-   * path so subscribers observe the same state changes as direct operations.
-   *
-   * @param {Iterable<string>} enabledLayerIds Exact target enabled layer ids.
-   * @param {object} [options] Restore notification options.
-   * @param {string} [options.origin='programmatic'] Visibility event origin.
-   * @param {symbol|null} [options.notificationToken] Opaque caller token used
-   * to correlate one transition's user-facing failure notification.
-   * @param {Iterable<string>} [options.excludeLayerIds] Layers owned by an
-   * in-flight transition that must not enqueue behind themselves.
-   * @param {AbortSignal|null} [options.signal] Caller cancellation authority.
-   * @returns {Promise<void>} Resolves after every registered layer settles.
-   */
   async restoreEnabledLayerIds(
     enabledLayerIds,
     {
@@ -1495,9 +1307,7 @@ export class DataLayerManager {
     const layerIds = [...this.layers.keys()].filter((layerId) => {
       if (excluded.has(layerId)) return false;
       const entry = this.layers.get(layerId);
-      // Pre-destroy restoration cannot enqueue onto the layer whose teardown
-      // already owns OFF. That terminal teardown satisfies an OFF snapshot;
-      // an impossible ON target remains visible to the failure checks below.
+
       return !(entry?.destroying && !target.has(layerId));
     });
     const transitionOptions = {
@@ -1541,12 +1351,6 @@ export class DataLayerManager {
     throw error;
   }
 
-  /**
-   * Wait until lifecycle work already queued for one layer has settled.
-   * Callers use this outside manager listeners before scheduling reconciliation.
-   * @param {string} layerId Layer identifier.
-   * @returns {Promise<void>} Resolves after the captured queue settles.
-   */
   async waitForLayerSettled(layerId) {
     const entry = this.layers.get(layerId);
     if (!entry) return;
@@ -1632,14 +1436,12 @@ export class DataLayerManager {
     }
   }
 
-  /** Apply runtime parameters through an origin-bearing intent lane. */
   setLayerParams(layerId, params, { origin = 'programmatic' } = {}) {
     const paramsIntentEpoch = this._reserveLayerParamsIntent(layerId, params, origin);
     if (!Number.isInteger(paramsIntentEpoch)) return false;
     return this._applyLayerParamsIntent(layerId, params, { origin, paramsIntentEpoch }).succeeded;
   }
 
-  /** Cancel a module-owned pending restore without creating a parameter intent. */
   cancelPendingLayerRestore(layerId, {
     origin = 'programmatic',
     reason = 'cancelled',
@@ -1657,7 +1459,6 @@ export class DataLayerManager {
     }
   }
 
-  /** Publish parameters already applied by a layer's direct interaction. */
   adoptLayerParams(layerId, params, { origin = 'programmatic' } = {}) {
     const requestedParams = cloneLayerParams(params || {});
     const paramsIntentEpoch = this._reserveLayerParamsIntent(layerId, requestedParams, origin);
@@ -1680,11 +1481,6 @@ export class DataLayerManager {
     return true;
   }
 
-  /**
-   * Publish an explicit owner adoption of an already-settled layer visibility.
-   * This is used when a direct selection promotes a Context-owned dependency
-   * into durable user state without redundantly re-running its lifecycle.
-   */
   adoptLayerVisibility(
     layerId,
     enabled,
@@ -1707,11 +1503,6 @@ export class DataLayerManager {
     return true;
   }
 
-  /**
-   * Restore one finalized-registry layer independently. Parameters apply after
-   * init and before enable, with a terminal envelope that never writes local
-   * persistence.
-   */
   async restoreLayerState(layerId, { enabled = false, params = null } = {}, {
     origin = 'programmatic',
     signal = null,
@@ -1800,9 +1591,6 @@ export class DataLayerManager {
     };
   }
 
-  /**
-   * Read runtime parameters from a layer if it exposes `getParams()`.
-   */
   getLayerParams(layerId) {
     const entry = this.layers.get(layerId);
     if (!entry || !entry.module || typeof entry.module.getParams !== 'function') return null;
@@ -1816,20 +1604,12 @@ export class DataLayerManager {
     }
   }
 
-  /**
-   * Destroy a single layer — calls its destroy() method if it has one,
-   * then removes it from the manager. This is the proper cleanup path
-   * that was previously missing.
-   */
   async destroyLayer(layerId) {
     const entry = this.layers.get(layerId);
     if (!entry || entry.destroying) return false;
     entry.destroying = true;
     this._invalidateRefresh(layerId, entry, 'layer-destroyed');
-    // Teardown becomes authoritative before the first await. Advancing the
-    // intent epoch and aborting active work prevents a pending enable/update
-    // from publishing a settled ON while the layer is being destroyed. The
-    // synthetic successor metadata also lets Context restore rather than adopt.
+
     const teardownIntentEpoch = ++entry.visibilityIntentEpoch;
     entry.visibilityIntentEnabled = false;
     entry.visibilityIntentOrigin = 'teardown';
@@ -1839,9 +1619,7 @@ export class DataLayerManager {
     entry.paramsIntentEpoch += 1;
     entry.paramsIntentOrigin = 'teardown';
     await entry.toggleChain.catch(() => {});
-    // Let focused UI modes restore their exact pre-session state before any
-    // dependency is irreversibly removed. The intent revocation above makes
-    // this callback safe to run before the old queue drains.
+
     for (const callback of this._beforeDestroyListeners) {
       try {
         await callback({ type: 'before-destroy', layerId });
@@ -1888,10 +1666,6 @@ export class DataLayerManager {
     return true;
   }
 
-  /**
-   * Destroy all layers and clear the manager.
-   * Should be called when the viewer is being torn down.
-   */
   async destroyAll() {
     for (const layerId of [...this.layers.keys()]) {
       await this.destroyLayer(layerId);
@@ -1903,7 +1677,6 @@ export class DataLayerManager {
     return entry ? entry.enabled : false;
   }
 
-  /** Return authoritative settled visibility and the current lifecycle phase. */
   getLayerLifecycleState(layerId) {
     const entry = this.layers.get(layerId);
     if (!entry) return null;
@@ -1938,37 +1711,18 @@ export class DataLayerManager {
     return () => this._listeners.delete(callback);
   }
 
-  /**
-   * Subscribe to explicit setEnabled intent before it joins the lifecycle queue.
-   * This lets a newer direct-user OFF request cancel older work before that work
-   * can publish an intermediate settled visibility state.
-   * @param {(change:{type:string,layerId:string,enabled:boolean,origin:string}) => void} callback
-   * @returns {() => void} Unsubscribe function.
-   */
   subscribeVisibilityRequests(callback) {
     if (typeof callback !== 'function') return () => {};
     this._visibilityRequestListeners.add(callback);
     return () => this._visibilityRequestListeners.delete(callback);
   }
 
-  /**
-   * Register a visibility guard evaluated before layer lifecycle work. Guards
-   * may await bounded mode preparation and return a string or `{reason}` to
-   * refuse a transition.
-   * @param {(change:{type:string,layerId:string,enabled:boolean,origin:string}) => (string|object|null|void)} callback Guard.
-   * @returns {() => void} Unsubscribe function.
-   */
   addVisibilityGuard(callback) {
     if (typeof callback !== 'function') return () => {};
     this._visibilityGuards.add(callback);
     return () => this._visibilityGuards.delete(callback);
   }
 
-  /**
-   * Subscribe to the awaited pre-destroy lifecycle boundary.
-   * @param {(change:{type:string,layerId:string}) => (void|Promise<void>)} callback
-   * @returns {() => void} Unsubscribe function.
-   */
   subscribeBeforeDestroy(callback) {
     if (typeof callback !== 'function') return () => {};
     this._beforeDestroyListeners.add(callback);
@@ -2010,9 +1764,6 @@ export class DataLayerManager {
     return null;
   }
 
-  /**
-   * Build the toggle panel UI inside the given container element.
-   */
   buildTogglePanel(container) {
     this._toggleContainer = container;
     this._renderToggles();
@@ -2068,22 +1819,16 @@ export class DataLayerManager {
       row.appendChild(topRow);
       row.appendChild(bottomRow);
 
-      // Optional per-layer sub-controls (chips + color legend). The click
-      // listener is delegated and attached once here, so it survives
-      // _refreshTogglePanel — which only rewrites the container's contents.
       const rowModule = this.layers.get(layer.id)?.module;
       if (typeof rowModule?.getRowControls === 'function') {
-        // A layer whose controls settle asynchronously (a chunked catalog load
-        // that can also fail) pushes a re-render through this; nothing else
-        // would repaint the row before its next scheduled refresh.
+
         rowModule.setRowControlsListener?.(() => this._refreshTogglePanel());
         const controls = document.createElement('div');
         controls.className = 'data-toggle-controls';
         controls.addEventListener('click', (event) => {
           const button = event.target?.closest?.('.data-toggle-chip');
           if (!button || button.disabled) return;
-          // Re-read the live descriptor rather than trusting the rendered
-          // chip, so a stale row can never apply an inverted toggle.
+
           const chip = this._rowControlsFor(layer.id)?.chips
             ?.find((entry) => entry.id === button.dataset.chipId);
           if (chip?.params) this.setLayerParams(layer.id, chip.params, { origin: 'user' });
@@ -2096,13 +1841,6 @@ export class DataLayerManager {
     }
   }
 
-  /**
-   * Read a layer's optional row-control descriptor, tolerating a throw so one
-   * misbehaving layer cannot blank the whole panel. Resolved from the registry
-   * rather than the `getAll()` projection, which deliberately omits `module`.
-   * @param {string} layerId Registered layer id.
-   * @returns {{ chips?: Array<object>, legend?: Array<object> }|null} Descriptor.
-   */
   _rowControlsFor(layerId) {
     const module = this.layers.get(layerId)?.module;
     if (typeof module?.getRowControls !== 'function') return null;
@@ -2114,19 +1852,6 @@ export class DataLayerManager {
     }
   }
 
-  /**
-   * Render a layer's row chips and color legend, and keep the whole block
-   * hidden while the layer is off (or while a dependency owner has surrendered
-   * it) so a quiet row stays quiet.
-   *
-   * Chip BUTTONS are reconciled in place, keyed by chip id, rather than
-   * rebuilt: this runs on every panel refresh — including the one the chip's
-   * own click triggers — and replacing the node would drop keyboard focus
-   * mid-interaction. Legend entries hold no focus and no listeners, so they
-   * are replaced freely.
-   * @param {HTMLElement|null} container The row's `.data-toggle-controls` node.
-   * @param {object} layer Registered layer entry.
-   */
   _syncRowControls(container, layer) {
     if (!container) return;
     const controls = layer.enabled ? this._rowControlsFor(layer.id) : null;
@@ -2178,8 +1903,7 @@ export class DataLayerManager {
 
   _refreshTogglePanel() {
     if (!this._toggleContainer) return;
-    // Skip DOM churn while hidden; visibilitychange (main.js) triggers one
-    // refresh on return. (perf wave 2)
+
     if (typeof document !== 'undefined' && document.hidden) {
       this._panelRefreshPendingOnVisible = true;
       return;

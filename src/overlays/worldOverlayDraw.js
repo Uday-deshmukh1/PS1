@@ -1,21 +1,11 @@
-/**
- * @module worldOverlayDraw
- * @description Pure geometry, measurement, and Canvas2D painters for the
- * shared world overlay. This module owns presentation only: no layer state,
- * fetching, Cesium scene queries, or source selection policy belongs here.
- */
+
 
 import { WORLD_OVERLAY_STYLE } from './worldOverlayTokens.js';
 
-// Two high-cardinality infrastructure sources share this cache; 1024 avoids
-// repeated O(n) eviction scans while keeping host-lifetime retention bounded.
 const TEXT_MEASURE_CACHE_LIMIT = 1024;
 const _textMeasureCache = new Map();
 let _textMeasureCacheSize = 0;
-// Recency is a monotonic integer stamp rather than a doubly linked list: a
-// cache hit happens twice per painted entry per frame, and re-linking four
-// object pointers on every hit costs real write-barrier traffic. A Smi store
-// costs nothing, and eviction (only above the cap) can afford a scan.
+
 let _textMeasureClock = 0;
 let _fontInvalidationInstalled = false;
 let _fontInvalidationGeneration = 0;
@@ -40,14 +30,12 @@ function evictOldestTextMeasureEntry() {
   _textMeasureCacheSize--;
 }
 
-/** Clear cached text widths after web-font availability changes. */
 export function clearWorldOverlayTextMeasureCache() {
   _textMeasureCache.clear();
   _textMeasureCacheSize = 0;
   _textMeasureClock = 0;
 }
 
-/** Install the font-loading invalidation hooks once, when the API exists. */
 export function installWorldOverlayFontInvalidation() {
   if (_fontInvalidationInstalled || typeof document === 'undefined' || !document.fonts) return;
   _fontInvalidationInstalled = true;
@@ -61,7 +49,6 @@ export function installWorldOverlayFontInvalidation() {
   _observedFontSet.addEventListener?.('loadingdone', clearWorldOverlayTextMeasureCache);
 }
 
-/** Remove font hooks and cached measurements when the overlay host is destroyed. */
 export function destroyWorldOverlayDraw() {
   _fontInvalidationGeneration++;
   _observedFontSet?.removeEventListener?.('loadingdone', clearWorldOverlayTextMeasureCache);
@@ -70,13 +57,6 @@ export function destroyWorldOverlayDraw() {
   clearWorldOverlayTextMeasureCache();
 }
 
-/**
- * Measure text with a font-aware cache.
- * @param {CanvasRenderingContext2D} ctx
- * @param {string} text
- * @param {string} font
- * @returns {number}
- */
 export function measureWorldOverlayText(ctx, text, font) {
   if (!_fontInvalidationInstalled) installWorldOverlayFontInvalidation();
   const normalizedText = String(text ?? '');
@@ -99,20 +79,10 @@ export function measureWorldOverlayText(ctx, text, font) {
   return width;
 }
 
-/** @returns {number} Current cache size, exposed for focused diagnostics/tests. */
 export function getWorldOverlayTextMeasureCacheSize() {
   return _textMeasureCacheSize;
 }
 
-/**
- * Append a rounded rectangle to the current Canvas2D path.
- * @param {CanvasRenderingContext2D|Path2D} path
- * @param {number} x
- * @param {number} y
- * @param {number} w
- * @param {number} h
- * @param {number} radius
- */
 export function roundedRectPath(path, x, y, w, h, radius = WORLD_OVERLAY_STYLE.radius) {
   if (typeof path.roundRect === 'function') {
     path.roundRect(x, y, w, h, radius);
@@ -127,16 +97,6 @@ export function roundedRectPath(path, x, y, w, h, radius = WORLD_OVERLAY_STYLE.r
   path.closePath();
 }
 
-/**
- * FIRMS-compatible distance fade: full through 70% of the far range, then a
- * linear ramp to zero. A finite minimum is a hard near-range policy boundary.
- * @param {number} distanceM
- * @param {object} [options]
- * @param {number} [options.minDistance]
- * @param {number} [options.maxDistance]
- * @param {number} [options.fadeStartRatio]
- * @returns {number}
- */
 export function distanceFade(distanceM, {
   minDistance = 0,
   maxDistance = Number.POSITIVE_INFINITY,
@@ -154,17 +114,6 @@ export function distanceFade(distanceM, {
   return 1 - (distanceM - fadeStart) / (max - fadeStart);
 }
 
-/**
- * Cesium NearFarScalar-compatible distance scale for a complete overlay card.
- * Values clamp outside the curve and interpolate linearly between its stops.
- * @param {number} distanceM
- * @param {object|null} [curve]
- * @param {number} [curve.near]
- * @param {number} [curve.nearValue]
- * @param {number} [curve.far]
- * @param {number} [curve.farValue]
- * @returns {number}
- */
 export function distanceScale(distanceM, curve = null) {
   if (!curve || !Number.isFinite(distanceM)) return 1;
   const near = Math.max(0, Number(curve.near) || 0);
@@ -177,14 +126,6 @@ export function distanceScale(distanceM, curve = null) {
   return nearValue + (farValue - nearValue) * progress;
 }
 
-/**
- * Source-configurable camera-altitude scale for a complete overlay card.
- * The first leg may use smoothstep to preserve CCTV's shipped street-to-city
- * transition; the second leg is linear and clamps at the source's minimum.
- * @param {number} altitudeM
- * @param {object|null} [curve]
- * @returns {number}
- */
 export function altitudeScale(altitudeM, curve = null) {
   if (!curve || !Number.isFinite(altitudeM)) return 1;
   const fullEnd = Number(curve.fullEnd);
@@ -206,15 +147,6 @@ export function altitudeScale(altitudeM, curve = null) {
   return midValue + (endValue - midValue) * progress;
 }
 
-/**
- * Linear camera-altitude fade. Sources opt in with finite fade boundaries.
- * @param {number} altitudeM
- * @param {object} [options]
- * @param {number} [options.minAltitude]
- * @param {number} [options.fadeStart]
- * @param {number} [options.fadeEnd]
- * @returns {number}
- */
 export function altitudeFade(altitudeM, {
   minAltitude = Number.NEGATIVE_INFINITY,
   fadeStart = Number.POSITIVE_INFINITY,
@@ -230,7 +162,6 @@ export function altitudeFade(altitudeM, {
   return 1 - (altitudeM - start) / (end - start);
 }
 
-/** Multiply the five independent opacity channels in the binding order. */
 export function combinedOverlayAlpha({
   sourceAlpha = 1,
   temporalFade = 1,
@@ -260,13 +191,6 @@ function trackDisplayText(entry) {
   return entry._overlayTrackDisplayText || '';
 }
 
-/**
- * Measure the selected entry variant into a caller-owned layout object.
- * @param {CanvasRenderingContext2D} ctx
- * @param {object} entry
- * @param {object} [out]
- * @returns {{w:number,h:number,padX:number,padY:number,titleH:number,lineH:number,thumbW:number,thumbH:number}}
- */
 export function measureOverlayEntry(ctx, entry, out = {}) {
   const variant = entry?.selected ? 'selected' : String(entry?.variant || 'label');
   const details = Array.isArray(entry?.details) ? entry.details : [];
@@ -337,18 +261,12 @@ function writePlacement(out, corner, x, y, w, h, anchorX, anchorY, signedLeaderO
   placement.centerY = placement.rect.y + h / 2;
   placement.anchorX = anchorX;
   placement.anchorY = anchorY;
-  // This value is computed once per entry below and copied into every pooled
-  // placement. Keeping the signed pixel offset a Smi avoids boxing a fresh
-  // `anchor +/- offset` double on every placement write.
+
   placement.leaderOffset = signedLeaderOffset;
   if (corner === 'above' || corner === 'below') {
     placement.leadFromX = anchorX;
     placement.leadFromY = anchorY;
-    // Strictly vertical, always — the shipped leader ran from the anchor's sx to
-    // the card edge at the same sx with no clamp. Clamping the endpoint into the
-    // card rect made the stub visibly diagonal whenever a viewport-edge clamp had
-    // pushed the card sideways off its anchor, which reads as "the card isn't
-    // attached to that camera".
+
     placement.leadToX = anchorX;
     placement.leadToY = corner === 'above' ? placement.rect.y + h : placement.rect.y;
   } else {
@@ -376,24 +294,6 @@ function clampPlacementCoordinate(value, size, viewportSize, margin = 4) {
   return Math.max(margin, Math.min(value, Math.max(margin, viewportSize - size - margin)));
 }
 
-/**
- * Build deterministic above/below/right/left placements, clamped to the live
- * viewport. The caller may reuse `out` and its placement objects every frame.
- * @param {object} input
- * @param {number} input.anchorX
- * @param {number} input.anchorY
- * @param {number} input.width
- * @param {number} input.height
- * @param {number} input.viewportWidth
- * @param {number} input.viewportHeight
- * @param {number} [input.gap]
- * @param {string} [input.preferred]
- * @param {number} [input.leaderOffset]
- * @param {boolean} [input.verticalOnly]
- * @param {number} [input.viewportMargin]
- * @param {Array<object>} [out]
- * @returns {Array<object>}
- */
 export function placementVariants({
   anchorX,
   anchorY,
@@ -446,9 +346,7 @@ export function placementVariants({
 
 function drawLeader(ctx, placement, accent) {
   ctx.strokeStyle = accent || WORLD_OVERLAY_STYLE.leader;
-  // Leaders are screen-space strokes. Card content may be painted inside an
-  // altitude/distance scale transform, so counter-scale the canvas width to
-  // retain the shipped one-CSS-pixel leader at every card size.
+
   ctx.lineWidth = 1 / (placement.paintScale || 1);
   ctx.beginPath();
   if (placement.leaderOffset === 0) {
@@ -521,7 +419,6 @@ function tacticalAccentColors(entry) {
   return colors;
 }
 
-/** Paint the legacy FIRMS/vessel tactical card inside the shared host. */
 export function paintTacticalCard(ctx, entry, placement, alpha = 1) {
   const selected = entry.selected || entry.variant === 'selected';
   const details = Array.isArray(entry.details) ? entry.details : [];
@@ -575,7 +472,6 @@ export function paintTacticalCard(ctx, entry, placement, alpha = 1) {
   return placement.rect;
 }
 
-/** Paint a compact ambient label. */
 export function paintLabel(ctx, entry, placement, alpha = 1) {
   ctx.save();
   ctx.globalAlpha = alpha;
@@ -588,7 +484,6 @@ export function paintLabel(ctx, entry, placement, alpha = 1) {
   return placement.rect;
 }
 
-/** Paint a compact track label with optional inline detail. */
 export function paintTrack(ctx, entry, placement, alpha = 1) {
   ctx.save();
   ctx.globalAlpha = alpha;
@@ -605,7 +500,6 @@ export function paintTrack(ctx, entry, placement, alpha = 1) {
   return placement.rect;
 }
 
-/** Paint a standard detail card. */
 export function paintCard(ctx, entry, placement, alpha = 1) {
   ctx.save();
   ctx.globalAlpha = alpha;
@@ -615,7 +509,6 @@ export function paintCard(ctx, entry, placement, alpha = 1) {
   return placement.rect;
 }
 
-/** Paint a thumbnail card. The image slot remains source-owned. */
 export function paintThumbnail(ctx, entry, placement, alpha = 1) {
   const layout = entry._overlayLayout || {};
   const { x, y, w, h } = placement.rect;
@@ -640,8 +533,7 @@ export function paintThumbnail(ctx, entry, placement, alpha = 1) {
     try {
       ctx.drawImage(image, imageX, imageY, thumbW, thumbH);
     } catch {
-      // A source may replace/close a live image slot between frames. Chrome
-      // and text remain valid; the next source update supplies the next frame.
+
     }
   }
 
@@ -669,7 +561,6 @@ export function paintThumbnail(ctx, entry, placement, alpha = 1) {
   return placement.rect;
 }
 
-/** Paint the protected selected-card treatment. */
 export function paintSelected(ctx, entry, placement, alpha = 1) {
   ctx.save();
   ctx.globalAlpha = alpha;
@@ -679,7 +570,6 @@ export function paintSelected(ctx, entry, placement, alpha = 1) {
   return placement.rect;
 }
 
-/** Paint the centered protected tracked-target readout treatment. */
 export function paintTracked(ctx, entry, placement, alpha = 1) {
   const details = Array.isArray(entry.details) ? entry.details : [];
   const layout = entry._overlayLayout || {};
@@ -713,50 +603,8 @@ export function paintTracked(ctx, entry, placement, alpha = 1) {
   return placement.rect;
 }
 
-/**
- * Paint one ambient detection callout: backing plate, tier accent bar, leader
- * stub, bright primary text and a dimmer micro-field.
- *
- * This is the LEGIBILITY-CRITICAL painter. It runs on the shared normal-blend
- * canvas rather than the screen-blended sensor surface, because `screen` can
- * only lighten: a dark plate composited with `screen` over sunlit imagery
- * resolves to the imagery itself (measured: rgba(2,18,26,0.66) over rgb(230)
- * yields rgb(230,231,232)), which is why ambient callsigns used to dissolve
- * into bright ground while the tracked card — always painted on this same
- * normal-blend canvas — stayed readable in every style.
- *
- * Allocation-free by contract: no Path2D, array, or string is constructed here.
- * It is called once per visible callout per frame.
- *
- * @param {CanvasRenderingContext2D} ctx Shared normal-blend canvas context.
- * @param {object} callout Placement + text, supplied by the detection lane.
- * @param {number} callout.x Plate left edge, CSS px.
- * @param {number} callout.y Plate top edge, CSS px.
- * @param {number} callout.w Plate width, CSS px.
- * @param {number} callout.h Plate height, CSS px.
- * @param {number} callout.primaryX Baseline-relative x of the primary text.
- * @param {number} callout.microX Baseline-relative x of the micro text.
- * @param {number} callout.baseline Text baseline, CSS px.
- * @param {number} callout.leadFromX Leader start x.
- * @param {number} callout.leadFromY Leader start y.
- * @param {number} callout.leadToX Leader end x.
- * @param {number} callout.leadToY Leader end y.
- * @param {string} callout.plate Backing plate fill.
- * @param {number} [callout.plateScale=1] Backdrop feather: 1 over ground, down
- *   to `SKY_PLATE_SCALE` against sky. Multiplies the PLATE only — the accent
- *   bar, leader and text keep the composed fades, so a feathered callout loses
- *   its box without losing its identity.
- * @param {string} callout.accent Tier colour for the accent bar and leader.
- * @param {string} callout.label Primary text fill.
- * @param {string} callout.primary Primary text.
- * @param {string} callout.micro Micro-field text ('' when absent).
- * @param {string} callout.font Primary font.
- * @param {string} callout.microFont Micro-field font.
- * @param {number} alpha Composed opacity; already folded through every fade.
- */
 export function paintDetectionCallout(ctx, callout, alpha = 1) {
-  // Scaling globalAlpha rather than rewriting the fill string keeps every
-  // theme's own plate hue and weight, and keeps this painter allocation-free.
+
   ctx.globalAlpha = alpha * (callout.plateScale ?? 1);
   ctx.beginPath();
   roundedRectPath(ctx, callout.x, callout.y, callout.w, callout.h, 3);
@@ -788,7 +636,6 @@ export function paintDetectionCallout(ctx, callout, alpha = 1) {
   }
 }
 
-/** Dispatch a normalized entry to its pure variant painter. */
 export function paintOverlayEntry(ctx, entry, placement, alpha = 1) {
   if (entry.cardStyle === 'tactical') return paintTacticalCard(ctx, entry, placement, alpha);
   if (entry.variant === 'tracked') return paintTracked(ctx, entry, placement, alpha);

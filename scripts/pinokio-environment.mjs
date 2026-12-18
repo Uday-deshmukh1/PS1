@@ -71,7 +71,6 @@ export function readEnvironmentSource(filepath) {
   }
 }
 
-/** Persist only the non-secret controls Pinokio itself re-reads at local.set. */
 export function ensurePinokioSharingBoundary(filepath = DEFAULT_ENVIRONMENT_FILE) {
   const original = existsSync(filepath) ? readFileSync(filepath) : null;
   let source = readEnvironmentSource(filepath);
@@ -81,9 +80,6 @@ export function ensurePinokioSharingBoundary(filepath = DEFAULT_ENVIRONMENT_FILE
     throw new Error('Pinokio ENVIRONMENT could not be parsed.');
   }
 
-  // Pinokio re-reads this file after the child preflight. Remove every legacy,
-  // blank, or duplicate control before appending one canonical safe block so
-  // that its later global/app merge cannot diverge from the checked state.
   const sharingLine = new RegExp(
     `^[\\t ]*(?:${PINOKIO_SHARING_FIELDS.join('|')})[\\t ]*=.*(?:\\r?\\n|$)`,
     'gm',
@@ -109,7 +105,6 @@ export function ensurePinokioSharingBoundary(filepath = DEFAULT_ENVIRONMENT_FILE
   return configured;
 }
 
-/** Read the app-scoped Pinokio configuration without exposing its values. */
 export function readPinokioEnvironment(filepath = DEFAULT_ENVIRONMENT_FILE) {
   if (!existsSync(filepath)) return {};
   try {
@@ -119,11 +114,6 @@ export function readPinokioEnvironment(filepath = DEFAULT_ENVIRONMENT_FILE) {
   }
 }
 
-/**
- * Make the app-scoped Pinokio file authoritative over Pinokio-global values.
- * Pinokio removes blank entries before merging environments, so each child
- * must restore the raw app value before diagnosis or Vite configuration.
- */
 export function applyPinokioEnvironment({
   environment = process.env,
   filepath = DEFAULT_ENVIRONMENT_FILE,
@@ -133,8 +123,6 @@ export function applyPinokioEnvironment({
     environment[field] = String(configured[field] ?? PINOKIO_DEFAULTS[field] ?? '');
   }
 
-  // Sharing is unsupported on Pinokio 8.0.40. Never let a global passcode
-  // enter the child even if the host's global Pinokio environment defines it.
   environment.PINOKIO_SHARE_PASSCODE = '';
   return configured;
 }

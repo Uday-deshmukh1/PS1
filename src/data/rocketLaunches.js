@@ -130,11 +130,6 @@ const SATELLITE_STANDALONE_DEFAULTS = {
   showOrbits: true,
 };
 
-/**
- * Derive the temporary Satellite display mode required by Space Missions.
- * @param {object|null} currentParams Complete pre-mission Satellite parameters.
- * @returns {object} Temporary mission-specific Satellite parameters.
- */
 export function satelliteParamsForSpaceMissions(currentParams) {
   return {
     ...SATELLITE_STANDALONE_DEFAULTS,
@@ -145,11 +140,6 @@ export function satelliteParamsForSpaceMissions(currentParams) {
   };
 }
 
-/**
- * Resolve the complete Satellite parameter set restored after mission mode.
- * @param {object|null} snapshot Complete pre-mission Satellite parameters.
- * @returns {object} Standalone Satellite parameters.
- */
 export function satelliteParamsAfterSpaceMissions(snapshot) {
   return {
     ...SATELLITE_STANDALONE_DEFAULTS,
@@ -157,24 +147,10 @@ export function satelliteParamsAfterSpaceMissions(snapshot) {
   };
 }
 
-/**
- * Failed launch records may retain a planned orbit in Launch Library, but
- * must not be represented as a live or estimated payload in orbit.
- * @param {string|null} status Normalized Launch Library status name.
- * @returns {boolean} Whether orbital visualization is allowed.
- */
 export function launchStatusAllowsOrbit(status) {
   return !/\b(?:fail(?:ed|ure)?|partial failure)\b/i.test(String(status || ''));
 }
 
-/**
- * Describe only the mission paths that the selected record can actually show.
- * Launch Library may retain a target orbit after a failure, but that target is
- * not evidence of orbital insertion and cannot support a reconstructed replay.
- * @param {object|null} launch Normalized launch record.
- * @param {boolean} replayAvailable Whether a rendered ascent/orbit track exists.
- * @returns {{orbit: string|null, ascent: string, replayAvailable: boolean}}
- */
 export function missionPathPresentation(launch, replayAvailable = false) {
   const orbitName = launch?.orbit?.name || (typeof launch?.orbit === 'string' ? launch.orbit : null);
   const orbitAllowed = launchStatusAllowsOrbit(launch?.status);
@@ -193,15 +169,6 @@ export function missionPathPresentation(launch, replayAvailable = false) {
   };
 }
 
-/**
- * Decide whether one bounded rebuild is needed after the active TLE lookup.
- * @param {object} input Retry state.
- * @param {boolean} input.enabled Whether Space Missions is active.
- * @param {number} input.retryCount Number of post-TLE retries already used.
- * @param {string|null} input.activeTleText Resolved active TLE catalog.
- * @param {string|null} input.renderedTleText TLE catalog used for the last build.
- * @returns {boolean} Whether to schedule a refresh.
- */
 export function shouldRetryAfterActiveTle({
   enabled,
   retryCount,
@@ -216,12 +183,6 @@ export function shouldRetryAfterActiveTle({
   );
 }
 
-/**
- * Release aircraft follow state through each owning flight layer before a
- * mission replay takes over the camera.
- * @param {object|null} dataManager DataLayerManager instance.
- * @returns {number} Number of owner APIs invoked.
- */
 export function releaseAircraftTracking(dataManager) {
   let released = 0;
   for (const layerId of ['flights', 'military']) {
@@ -245,10 +206,6 @@ const TRAJECTORY_STAGE_COLORS = [
 let _missionOrbitPatternRegistered = false;
 const _pathDistanceCache = new WeakMap();
 
-/**
- * Register the selected-orbit tactical material once. Each group begins with
- * one compact round dot followed by one hundred short dashes.
- */
 function ensureMissionOrbitPatternRegistered() {
   if (_missionOrbitPatternRegistered) return;
   new Cesium.Material({
@@ -379,18 +336,6 @@ MissionOrbitPatternMaterialProperty.prototype.equals = function equals(other) {
   return this === other;
 };
 
-/**
- * Decide whether the selected launch-pad zone belongs in the current view.
- * Both altitude and direct camera range are bounded so an oblique close-up can
- * show the effect without leaking it into regional or globe views.
- * @param {object} input Visibility inputs.
- * @param {boolean} input.layerActive Whether Space Missions is active.
- * @param {string|null} input.selectedLaunchId Selected mission identifier.
- * @param {string} input.launchId Candidate mission identifier.
- * @param {number} input.cameraHeightM Camera height above the ellipsoid.
- * @param {number} input.cameraDistanceM Direct camera range to the launch pad.
- * @returns {boolean}
- */
 export function launchPadZoneVisible({
   layerActive,
   selectedLaunchId,
@@ -409,15 +354,6 @@ export function launchPadZoneVisible({
   );
 }
 
-/**
- * Resolve whether a surface mission anchor is safely on the camera-facing
- * side of Earth. The small positive limb margin prevents labels anchored just
- * beyond the horizon from leaking through the hidden Cesium globe.
- * @param {Cesium.Cartesian3} cameraPosition Camera world position.
- * @param {Cesium.Cartesian3} markerPosition Mission anchor world position.
- * @param {number} [limbMargin] Additional normalized horizon clearance.
- * @returns {boolean} Whether the marker belongs on the visible hemisphere.
- */
 export function missionAnchorHorizonVisible(cameraPosition, markerPosition, limbMargin = 0.012) {
   if (!cameraPosition || !markerPosition) return false;
   const cameraMagnitude = Cesium.Cartesian3.magnitude(cameraPosition);
@@ -437,14 +373,6 @@ export function missionAnchorHorizonVisible(cameraPosition, markerPosition, limb
     > limbThreshold + limbMargin;
 }
 
-/**
- * Resolve launch-anchor visibility for overview and selected-mission views.
- * @param {Cesium.Cartesian3} cameraPosition Camera world position.
- * @param {Cesium.Cartesian3} markerPosition Mission anchor world position.
- * @param {string} markerId Mission represented by this anchor.
- * @param {string|null} selectedLaunchId Explicitly selected mission.
- * @returns {boolean} Whether the launch anchor should render.
- */
 export function missionAnchorVisible(
   cameraPosition,
   markerPosition,
@@ -482,11 +410,6 @@ function shortMissionLabel(name, maxLength = 24) {
   return compact.length > maxLength ? `${compact.slice(0, maxLength - 1).trimEnd()}…` : compact;
 }
 
-/**
- * Reduce generic launch-complex names to their identifying pad or area suffix.
- * @param {string|null} launchSite Launch Library pad name.
- * @returns {string|null} Compact launch-site identifier.
- */
 export function compactLaunchSiteName(launchSite) {
   const text = String(launchSite || '').replace(/\s+/g, ' ').trim();
   if (!text || /^(unknown|unavailable|n\/a)$/i.test(text)) return null;
@@ -495,15 +418,6 @@ export function compactLaunchSiteName(launchSite) {
   return compact || null;
 }
 
-/**
- * Build the source-owned launch-site marker presentation. Overview markers
- * compete in the bounded ambient-label domain; the selected mission moves to
- * the protected selected lane and gains the former launch-site detail line.
- * @param {object} launch Normalized Launch Library mission.
- * @param {Cesium.Cartesian3|function():Cesium.Cartesian3} position Existing display position.
- * @param {boolean} [selected=false] Whether the mission owns the selected view.
- * @returns {object}
- */
 export function createRocketMissionMarkerOverlayEntry(launch, position, selected = false) {
   const mission = shortMissionLabel(launch?.name, 26).toUpperCase();
   const siteName = compactLaunchSiteName(launch?.launchSite);
@@ -543,19 +457,6 @@ export function createRocketMissionMarkerOverlayEntry(launch, position, selected
   };
 }
 
-/**
- * Build one protected label belonging to the selected mission's trajectory,
- * live payload position, or orbit. Copy is already source-formatted by the
- * caller; newline semantics become explicit host detail rows.
- * @param {object} input
- * @param {string} input.id Stable mission-element identity.
- * @param {Cesium.Cartesian3|function():Cesium.Cartesian3} input.position Existing cached position.
- * @param {string} input.text Former native-label text, including newlines.
- * @param {string} input.accent Source-owned label color.
- * @param {number} [input.priority=0] Protected placement order.
- * @param {number} [input.gapPx=8] Anchor-to-label gap.
- * @returns {object}
- */
 export function createRocketMissionElementOverlayEntry({
   id,
   position,
@@ -587,7 +488,6 @@ export function createRocketMissionElementOverlayEntry({
   };
 }
 
-/** Keep the newest ambient mission markers with stable identity tie-breaking. */
 export function selectRocketMissionMarkerOverlayCohort(
   entries,
   limit = ROCKET_MISSION_AMBIENT_OVERLAY_COHORT_LIMIT,
@@ -634,14 +534,6 @@ function missionHoverReticleImage() {
   return canvas;
 }
 
-/**
- * Resolve the one permitted screen-space replay overlay state.
- * @param {object} input Overlay state.
- * @param {boolean} input.replayActive Whether replay owns the camera.
- * @param {boolean} input.ascending Whether the replay marker is on ascent.
- * @param {boolean} input.countdownActive Whether the T-minus hold is active.
- * @returns {'countdown'|'ascent'|'orbit'|null}
- */
 export function replayOverlayMode({
   replayActive,
   ascending,
@@ -654,12 +546,6 @@ export function replayOverlayMode({
   return ascending ? 'ascent' : 'orbit';
 }
 
-/**
- * Rotate an upright screen-space rocket so its nose follows a projected path.
- * @param {{x: number, y: number}} from Current screen point.
- * @param {{x: number, y: number}} to Forward screen point.
- * @returns {number} Clockwise CSS rotation in radians.
- */
 export function replayVehicleScreenRotation(from, to) {
   const dx = Number(to?.x) - Number(from?.x);
   const dy = Number(to?.y) - Number(from?.y);
@@ -667,15 +553,6 @@ export function replayVehicleScreenRotation(from, to) {
   return Math.atan2(dx, -dy);
 }
 
-/**
- * Reduce small screen-space reprojection jitter without allowing the marker
- * to lag behind a camera jump or a phase transition.
- * @param {{x:number,y:number}|null} previous Previous rendered position.
- * @param {{x:number,y:number}} next Current path projection.
- * @param {number} [alpha] Interpolation amount.
- * @param {number} [snapDistance] Maximum distance to smooth.
- * @returns {{x:number,y:number}}
- */
 export function smoothReplayWindowPosition(
   previous,
   next,
@@ -734,11 +611,6 @@ function destroyReplayVehicleOverlay() {
   _replayVehicleOverlayText = '';
 }
 
-/**
- * Score the amount of useful mission context available for roster triage.
- * @param {object} launch Normalized launch record.
- * @returns {number} Completeness score.
- */
 export function missionDataCompleteness(launch = {}) {
   let score = 0;
   const present = (value) => value !== null && value !== undefined && value !== '';
@@ -753,12 +625,6 @@ export function missionDataCompleteness(launch = {}) {
   return score;
 }
 
-/**
- * Build a data-rich roster while preserving the source-array index
- * used by mission selection and Previous/Next navigation.
- * @param {Array<object>} launches Normalized launch records.
- * @returns {Array<{launch: object, index: number}>}
- */
 export function missionRosterEntries(launches) {
   return (launches || [])
     .map((launch, index) => ({ launch, index }))
@@ -772,12 +638,6 @@ export function missionRosterEntries(launches) {
     });
 }
 
-/**
- * Preserve the user's globe scale for roster previews while avoiding an
- * accidental surface-level fly-to when the list is opened from a close view.
- * @param {number} cameraHeight Current camera height above the ellipsoid.
- * @returns {number} Preview range in metres.
- */
 export function missionHoverPreviewRange(cameraHeight) {
   const height = Number(cameraHeight);
   return Math.max(
@@ -786,22 +646,12 @@ export function missionHoverPreviewRange(cameraHeight) {
   );
 }
 
-/**
- * Format a mission epoch for compact on-globe replay labels.
- * @param {string|Date|null} launchTime ISO-8601 mission time or Date.
- * @returns {string} UTC timestamp or a clear unavailable state.
- */
 export function formatMissionEventTime(launchTime) {
   const date = new Date(launchTime);
   if (!launchTime || !Number.isFinite(date.getTime())) return 'UNAVAILABLE';
   return `${date.toISOString().slice(0, 10)}\n${date.toISOString().slice(11, 19)} UTC`;
 }
 
-/**
- * Parse the ISO-8601 durations supplied by Launch Library timeline events.
- * @param {string|null} value ISO duration such as PT8M40S or -PT35M.
- * @returns {number|null} Signed duration in seconds.
- */
 export function parseMissionDurationSeconds(value) {
   const match = String(value || '').trim().match(
     /^(-)?P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/,
@@ -830,15 +680,6 @@ function estimatedOrbitPeriodSeconds(orbitPath) {
   return 2 * Math.PI * Math.sqrt((meanRadius ** 3) / 3.986004418e14);
 }
 
-/**
- * Derive a compressed but mission-specific ascent replay duration.
- * Launch Library timelines are authoritative when they expose insertion,
- * SECO, or separation timing. Sparse records fall back to the reconstructed
- * path length and a conservative ascent velocity estimate.
- * @param {object} launch Normalized launch record.
- * @param {Cesium.Cartesian3[]} ascentPath Reconstructed or supplied ascent.
- * @returns {number} Replay duration in seconds.
- */
 export function replayAscentDurationSeconds(launch, ascentPath = []) {
   const disclosedSeconds = orbitInsertionOffsetSeconds(launch);
   let realAscentSeconds = disclosedSeconds > 0 ? disclosedSeconds : null;
@@ -857,11 +698,6 @@ export function replayAscentDurationSeconds(launch, ascentPath = []) {
   );
 }
 
-/**
- * Clamp and snap a replay speed multiplier to the supported slider range.
- * @param {number|string} value Requested playback multiplier.
- * @returns {number} Supported multiplier between 0.25x and 4x.
- */
 export function normalizeReplaySpeed(value) {
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return 1;
@@ -869,13 +705,6 @@ export function normalizeReplaySpeed(value) {
   return Math.round(clamped / REPLAY_SPEED_STEP) * REPLAY_SPEED_STEP;
 }
 
-/**
- * Preserve replay elapsed time when resuming after a pause.
- * @param {number} startedAt Original replay start epoch in milliseconds.
- * @param {number} pausedAt Pause epoch in milliseconds.
- * @param {number} resumedAt Resume epoch in milliseconds.
- * @returns {number} Shifted start epoch.
- */
 export function replayStartAfterPause(startedAt, pausedAt, resumedAt) {
   if (![startedAt, pausedAt, resumedAt].every(Number.isFinite)) return startedAt;
   return startedAt + Math.max(0, resumedAt - pausedAt);
@@ -966,11 +795,7 @@ export function approximateOrbitPath(launch) {
     ),
     new Cesium.Cartesian3(),
   );
-  // A reconstructed orbit is an estimate, not a claim that the vehicle was
-  // inserted directly above the pad. Offset the orbital plane downrange by a
-  // small launch-to-insertion arc so a top-down view does not draw the entire
-  // orbit on top of the launch site. The ascent still joins this ring at its
-  // propagated insertion reference.
+
   const insertionArc = Cesium.Math.toRadians(isPolar ? 8 : 12);
   const orbitAnchor = Cesium.Cartesian3.normalize(
     Cesium.Cartesian3.add(
@@ -1153,10 +978,7 @@ function createLaunchPadZonePrimitive(launch) {
       closed: false,
       faceForward: true,
       flat: true,
-      // Keep the zone classified onto the photoreal surface, but bias only its
-      // rasterized depth toward the camera. This avoids coplanar fragments
-      // being intermittently buried by the launch-pad mesh at oblique angles
-      // without adding a world-space height that would make the ring float.
+
       renderState: {
         depthTest: {
           enabled: true,
@@ -1221,8 +1043,7 @@ function destroyLaunchPadZonePrimitive() {
 
 export function samplePath(path, progress, result) {
   if (!path?.length) return undefined;
-  // Degenerate returns clone into `result` when provided — handing back a
-  // path vertex would let an in-place caller mutate the path geometry.
+
   if (path.length === 1) return result ? Cesium.Cartesian3.clone(path[0], result) : path[0];
   let distances = _pathDistanceCache.get(path);
   if (!distances) {
@@ -1256,28 +1077,11 @@ export function samplePath(path, progress, result) {
   );
 }
 
-/**
- * Resolve a continuously advancing orbit fraction from a wall-clock epoch.
- * Fractional seconds prevent the selected satellite marker from jumping at
- * each second boundary and forcing a one-frame photoreal globe LOD pulse.
- * @param {number} nowMs Wall-clock epoch in milliseconds.
- * @param {number} periodSec Orbital period in seconds.
- * @returns {number} Normalized progress in the range [0, 1).
- */
 export function orbitProgressAtTime(nowMs, periodSec) {
   const period = Math.max(1, Number(periodSec) || 1);
   return Cesium.Math.mod((Number(nowMs) || 0) / 1000, period) / period;
 }
 
-/**
- * Construct one continuous estimated climb from the pad to orbit insertion.
- * Horizontal movement begins much more slowly than altitude gain, preserving
- * the near-vertical launch appearance without a hard corner at 120 km.
- * @param {Cesium.Cartesian3} launchPosition Launch-pad position.
- * @param {Cesium.Cartesian3} insertionPosition Orbit insertion position.
- * @param {number} [samples] Number of curve intervals.
- * @returns {Cesium.Cartesian3[]}
- */
 export function reconstructedAscentPath(launchPosition, insertionPosition, samples = 512) {
   const ellipsoid = Cesium.Ellipsoid.WGS84;
   const origin = ellipsoid.cartesianToCartographic(launchPosition);
@@ -1297,9 +1101,7 @@ export function reconstructedAscentPath(launchPosition, insertionPosition, sampl
       horizontalProgress,
       new Cesium.Cartographic(),
     );
-    // Approximate the inertial eastward lead accumulated during a ten-minute
-    // ascent. The p³ envelope keeps liftoff nearly vertical, peaks during the
-    // upper climb, and returns to the fixed insertion endpoint.
+
     const rotationalLead = EARTH_ROTATION_RAD_PER_SEC
       * PROJECTED_ASCENT_ROTATION_SEC
       * Math.sin(Math.PI * progress ** 3);
@@ -1354,9 +1156,7 @@ function surfaceSafeSegment(startPosition, endPosition) {
     new Cesium.Cartographic(end.longitude, end.latitude),
     ellipsoid,
   );
-  // Replay advances in real time across this path. Keep the geometry
-  // surface-safe, but give the animated marker and chase camera enough
-  // samples that they do not visibly pause at long segment boundaries.
+
   const steps = Cesium.Math.clamp(Math.ceil(geodesic.surfaceDistance / 75000), 2, 256);
   const positions = [];
   for (let index = 0; index <= steps; index++) {
@@ -1393,9 +1193,6 @@ function blendAscentIntoOrbitTangent(ascentPath, orbitPath, insertionIndex) {
   );
   if (Cesium.Cartesian3.equalsEpsilon(orbitTangent, Cesium.Cartesian3.ZERO, 1e-8)) return ascentPath;
 
-  // Replace a substantial final section with one cubic Bézier transition.
-  // Matching both endpoint tangents avoids the short corrective hook produced
-  // by locally pulling only the last few ascent samples toward the orbit.
   const blendCount = Math.min(52, ascentPath.length - 2);
   const blendStart = ascentPath.length - 1 - blendCount;
   const start = ascentPath[blendStart];
@@ -1440,10 +1237,7 @@ function blendAscentIntoOrbitTangent(ascentPath, orbitPath, insertionIndex) {
       Cesium.Cartesian3.multiplyByScalar(transferEnd, progress ** 3, new Cesium.Cartesian3()),
       point,
     );
-    // A Cartesian Bézier is a chord in world space and can pass through the
-    // ellipsoid when its orbit-tangent handle is long. Preserve the original
-    // climb's smooth altitude envelope while retaining the Bézier's horizontal
-    // curvature and tangent-aligned insertion.
+
     const cartographic = ellipsoid.cartesianToCartographic(point);
     const minimumHeight = altitudeEnvelope[index] ?? 0;
     if (cartographic && cartographic.height < minimumHeight) {
@@ -1457,16 +1251,6 @@ function blendAscentIntoOrbitTangent(ascentPath, orbitPath, insertionIndex) {
   return ascentPath;
 }
 
-/**
- * Build a globe-safe ascent ending at the nearest point on the selected orbit.
- * The returned orbit is rotated to begin at that same insertion point so the
- * animated marker cannot jump between ascent and orbital phases.
- * @param {Cesium.Cartesian3} launchPosition Launch-site position.
- * @param {Cesium.Cartesian3[]} trajectoryPositions Optional upstream stage fixes.
- * @param {Cesium.Cartesian3[]} orbitPath Selected satellite or estimated orbit.
- * @param {Cesium.Cartesian3|null} [insertionReference] Propagated or estimated insertion position.
- * @returns {{ascentPath: Cesium.Cartesian3[], animatedOrbitPath: Cesium.Cartesian3[], insertionIndex: number}}
- */
 export function buildMissionPaths(
   launchPosition,
   trajectoryPositions,
@@ -1502,33 +1286,19 @@ export function cameraHeadingForPath(path, progress, fallback = Math.PI) {
     if (!nextCartographic) continue;
     const geodesic = new Cesium.EllipsoidGeodesic(currentCartographic, nextCartographic);
     if (geodesic.surfaceDistance > 10 && Number.isFinite(geodesic.startHeading)) {
-      // HeadingPitchRange positions the camera opposite its heading vector.
-      // Passing the forward path heading therefore keeps the camera behind
-      // the vehicle, with the remaining ascent receding into the scene.
+
       return Cesium.Math.zeroToTwoPi(geodesic.startHeading);
     }
   }
   return fallback;
 }
 
-/**
- * Resolve the initial replay heading as a profile view of the path.
- * @param {Cesium.Cartesian3[]} path Replay path.
- * @returns {number} Heading perpendicular to the initial path direction.
- */
 export function replayInitialCameraHeading(path) {
   return Cesium.Math.zeroToTwoPi(
     cameraHeadingForPath(path, 0, Math.PI) + Cesium.Math.PI_OVER_TWO,
   );
 }
 
-/**
- * Keep ascent framing behind and slightly to one side of the vehicle, then
- * widen that rear-quarter angle as the orbit becomes visible.
- * @param {number} pathHeading Forward path bearing in radians.
- * @param {number} orbitBlend Normalized orbit-camera transition.
- * @returns {number} Cesium HeadingPitchRange heading.
- */
 export function replayChaseCameraHeading(pathHeading, orbitBlend = 0) {
   const blend = Cesium.Math.clamp(Number(orbitBlend) || 0, 0, 1);
   return Cesium.Math.zeroToTwoPi(
@@ -1540,14 +1310,6 @@ export function replayChaseCameraHeading(pathHeading, orbitBlend = 0) {
   );
 }
 
-/**
- * Limit replay-camera yaw changes so a path heading wrap or insertion turn
- * cannot swing the chase view through the front of the vehicle.
- * @param {number} previous Previous Cesium heading in radians.
- * @param {number} desired Desired Cesium heading in radians.
- * @param {number} [maxStepRad] Maximum angular change for one rendered frame.
- * @returns {number}
- */
 export function smoothReplayCameraHeading(
   previous,
   desired,
@@ -1560,12 +1322,6 @@ export function smoothReplayCameraHeading(
   return Cesium.Math.zeroToTwoPi(previous + step);
 }
 
-/**
- * Blend from a global nadir view into an oblique local 3D view as the user
- * approaches a selected launch site.
- * @param {number} rangeM Camera distance from the launch-site anchor.
- * @returns {number} Cesium camera pitch in radians.
- */
 export function missionZoomPitch(rangeM) {
   const range = Math.max(0, Number(rangeM) || 0);
   const blend = Cesium.Math.clamp(
@@ -1577,13 +1333,6 @@ export function missionZoomPitch(rangeM) {
   return Cesium.Math.lerp(Cesium.Math.toRadians(-42), -Cesium.Math.PI_OVER_TWO, blend);
 }
 
-/**
- * Resolve the replay camera offset for either close ascent tracking or the
- * orbital globe pullback.
- * @param {{ascending: boolean, phaseProgress: number}} state Replay phase.
- * @param {number} altitudeM Animated vehicle altitude above the ellipsoid.
- * @returns {{range: number, pitch: number}}
- */
 export function replayCameraView(state, altitudeM) {
   const altitude = Math.max(0, Number(altitudeM) || 0);
   const localRange = Cesium.Math.clamp(
@@ -1620,20 +1369,11 @@ export function replayCameraView(state, altitudeM) {
   const blend = rawBlend * rawBlend * (3 - 2 * rawBlend);
   return {
     range: Cesium.Math.lerp(ascentRange, REPLAY_ORBIT_GLOBE_RANGE_M, blend),
-    // Keep an oblique tactical view of the complete orbit rather than ending
-    // in a nadir view. This also prevents the camera from appearing to
-    // return toward the launch site after insertion.
+
     pitch: Cesium.Math.lerp(ascentPitch, Cesium.Math.toRadians(-45), blend),
   };
 }
 
-/**
- * Move the orbit-follow target from the vehicle toward its sub-satellite
- * globe anchor, keeping Earth centered while the vehicle remains in frame.
- * @param {Cesium.Cartesian3} position Animated orbital position.
- * @param {number} orbitBlend Normalized orbit-camera transition.
- * @returns {Cesium.Cartesian3} Camera look-at target.
- */
 export function replayOrbitGlobeAnchor(position, orbitBlend = 0) {
   if (!position) return position;
   const blend = Cesium.Math.clamp(Number(orbitBlend) || 0, 0, 1);
@@ -1648,18 +1388,6 @@ export function replayOrbitGlobeAnchor(position, orbitBlend = 0) {
   );
 }
 
-/**
- * Keep the orbital camera's look-at frame biased toward the moving vehicle.
- * Blending completely to a whole-orbit bounding-sphere center can place the
- * target at (or numerically close to) Earth's center. That frame is singular
- * for a heading/pitch camera and lets compact-orbit vehicles leave the view as
- * the camera rotates. Retaining a radial vehicle bias keeps the local frame
- * stable while the wider camera range still contains Earth and the full orbit.
- * @param {Cesium.Cartesian3} vehicleAnchor Globe-side anchor below the vehicle.
- * @param {Cesium.Cartesian3|null} frameCenter Combined Earth/orbit frame center.
- * @param {number} orbitBlend Normalized orbit-camera transition.
- * @returns {Cesium.Cartesian3} Stable camera look-at target.
- */
 export function replayOrbitCameraTarget(vehicleAnchor, frameCenter, orbitBlend = 0) {
   if (!vehicleAnchor) return vehicleAnchor;
   if (!frameCenter) return Cesium.Cartesian3.clone(vehicleAnchor);
@@ -1673,18 +1401,6 @@ export function replayOrbitCameraTarget(vehicleAnchor, frameCenter, orbitBlend =
   );
 }
 
-/**
- * Build a stable orbit-relative camera pose. The camera remains on one side
- * of the orbital plane and uses the vehicle radial as its visual up axis.
- * Consequently the forward orbit tangent always projects toward screen-left
- * instead of changing direction when local compass headings wrap near a pole.
- * @param {Cesium.Cartesian3} position Current vehicle position.
- * @param {Cesium.Cartesian3} tangentPosition Nearby forward path position.
- * @param {Cesium.Cartesian3} target Camera look-at target.
- * @param {number} range Camera distance from the target.
- * @param {number} pitch Camera elevation below the local horizon.
- * @returns {{destination: Cesium.Cartesian3, direction: Cesium.Cartesian3, up: Cesium.Cartesian3}|null}
- */
 export function replayOrbitCameraPose(
   position,
   tangentPosition,
@@ -1750,14 +1466,6 @@ export function replayOrbitCameraPose(
   return { destination, direction, up };
 }
 
-/**
- * Build one conservative frame that contains both Earth and the complete
- * selected orbit. High-apogee missions cannot be composed from the vehicle's
- * instantaneous altitude alone because the opposite side of the orbit may
- * extend much farther from the globe.
- * @param {Cesium.Cartesian3[]} orbitPath Selected orbit samples.
- * @returns {Cesium.BoundingSphere} Combined Earth/orbit frame.
- */
 export function replayOrbitFrameSphere(orbitPath = []) {
   const earth = new Cesium.BoundingSphere(
     Cesium.Cartesian3.ZERO,
@@ -1768,14 +1476,6 @@ export function replayOrbitFrameSphere(orbitPath = []) {
   return Cesium.BoundingSphere.union(earth, orbit, new Cesium.BoundingSphere());
 }
 
-/**
- * Ensure high-altitude missions frame both the globe and selected vehicle.
- * @param {number} baseRange Range from the normal replay camera transition.
- * @param {number} altitudeM Vehicle altitude above the ellipsoid.
- * @param {number} orbitBlend Normalized orbit-camera transition.
- * @param {number} frameRadiusM Radius of the combined Earth/orbit frame.
- * @returns {number} Camera range in metres.
- */
 export function replayOrbitGlobeRange(
   baseRange,
   altitudeM,
@@ -1953,9 +1653,7 @@ function startMissionReplay(launchId) {
   _replayPausedAtMs = null;
   const token = ++_replayCameraToken;
   const ascentDurationSec = track.ascentDurationSec;
-  // Start broadside to the ascent/orbit direction so the launch profile is
-  // visible. The chase heading then eases toward the path tangent after the
-  // camera is established.
+
   const initialHeading = replayInitialCameraHeading(track.ascentPath);
   track.lastCameraHeading = initialHeading;
   syncReplayButton();
@@ -1970,9 +1668,6 @@ function startMissionReplay(launchId) {
   let cameraReady = false;
   let lastCameraUpdateMs = null;
 
-  // Move the chase camera before scene traversal. Mutating it in preRender
-  // makes Cesium discover a new view after 3D-tile refinement, which can cause
-  // a self-sustaining refinement loop and visible stutter during slow replay.
   _replayCameraRemover = _viewer.scene.preUpdate.addEventListener(() => {
     if (token !== _replayCameraToken || _replayCameraLaunchId !== launchId) return;
     const state = track.beginReplayFrame();
@@ -2585,12 +2280,7 @@ function updateReplayVehicleOverlay(occluder) {
   const path = state.ascending
     ? track.ascentPath
     : track.animatedOrbitPath;
-  // Do not call scene.sampleHeight() from this post-render path. A selected
-  // mission can remain visible from globe range, and a periodic remote height
-  // probe forces Google Photorealistic 3D Tiles to reconsider its refinement
-  // set even though the camera is stationary. That presented as a one-second
-  // shrink/expand pulse across the globe. Replay follows its already-built,
-  // surface-safe Cartesian path and therefore needs no runtime pad sampling.
+
   const position = samplePath(path, state.phaseProgress);
   if (!position || !occluder.isPointVisible(position)) {
     hideReplayVehicleOverlay();
@@ -2614,11 +2304,7 @@ function updateReplayVehicleOverlay(occluder) {
     hideReplayVehicleOverlay();
     return null;
   }
-  // The replay camera already targets this same frame-cached world position.
-  // Applying a second temporal filter here made the DOM vehicle trail the
-  // camera until the snap threshold was crossed, producing a repeating
-  // forward/back jump. Keep smoothing only for the non-tracked close-up pad
-  // marker, where the user can move the camera independently.
+
   const renderedWindowPosition = !replayActive && track.lastOverlayMode === mode
     ? smoothReplayWindowPosition(track.lastOverlayWindowPosition, windowPosition)
     : windowPosition;
@@ -2650,10 +2336,7 @@ function updateReplayVehicleOverlay(occluder) {
         tangentWindowPosition.x - windowPosition.x,
         tangentWindowPosition.y - windowPosition.y,
       );
-      // When the path points almost directly into/out of the camera, its
-      // screen projection has no trustworthy direction. Keep the last valid
-      // path-facing pose instead of snapping the rocket to a camera-facing
-      // upright orientation.
+
       if (screenDelta >= 2) {
         vehicleRotation = useForward
           ? replayVehicleScreenRotation(windowPosition, tangentWindowPosition)
@@ -2733,9 +2416,7 @@ function updateMissionFrame() {
         id,
         _selectedLaunchId,
       );
-      // Keep entity.show reserved for mission-selection isolation. Horizon
-      // state is applied to the individual graphics below so a rear-side
-      // anchor remains eligible for reevaluation as the camera moves.
+
     }
     if (entity.point) {
       setGraphicVisibility(entity.point, horizonVisible, time);
@@ -2750,12 +2431,6 @@ function updateMissionFrame() {
   }
 }
 
-/**
- * Select a stable marker color from the mission operator and payload name.
- * Labels stay cyan so the layer remains visually coherent.
- * @param {object} launch Normalized launch record.
- * @returns {Cesium.Color}
- */
 export function missionMarkerColor(launch) {
   const identity = `${launch.provider || ''} ${launch.name || ''} ${launch.missionName || ''}`.toLowerCase();
   if (/nasa|national aeronautics/.test(identity)) return Cesium.Color.fromCssColorString('#ff9f43');
@@ -2770,14 +2445,6 @@ export function missionMarkerColor(launch) {
   return Cesium.Color.fromCssColorString('#22e6e6');
 }
 
-/**
- * Normalize a Launch Library 2 response into records suitable for the layer.
- * Trajectory points are retained only when the upstream explicitly supplies
- * them; orbital tracks must not be reconstructed from launch metadata.
- * @param {object} payload Launch Library 2-compatible response.
- * @param {Date} [now] Reference time used for the rolling window.
- * @returns {Array<object>}
- */
 export function normalizeRocketLaunches(payload, now = new Date()) {
   const launches = Array.isArray(payload) ? payload : payload?.results;
   if (!Array.isArray(launches)) return [];
@@ -2934,11 +2601,7 @@ function addLaunchEntity(launch, activeTleText = _activeTleText) {
       }
     }
     if (!insertionReference && !satelliteTrack) {
-      // A projected orbit has no authoritative historical phase. Start its
-      // plane over the launch site, advance only by the estimated powered
-      // ascent duration, and join the forward orbit tangent. Using the UTC
-      // epoch as phase sent some ascents toward the far side of Earth and
-      // forced a visible 180-degree corrective hook before insertion.
+
       const insertionProgress = Cesium.Math.clamp(
         insertionDurationSec / orbitPeriodSec,
         1 / 96,
@@ -2953,11 +2616,7 @@ function addLaunchEntity(launch, activeTleText = _activeTleText) {
       insertionReference,
     );
     const ascentDurationSec = replayAscentDurationSeconds(launch, ascentPath);
-    // Cesium can evaluate CallbackProperty values multiple times while it
-    // traverses one frame. Camera tracking and the HTML replay overlay must
-    // use the exact same replay epoch as those callbacks; sampling Date.now()
-    // independently made the vehicle advance relative to the camera and then
-    // snap back on the next frame.
+
     let replayStateForFrame = null;
     const sampleReplayState = () => replayState(
       launch,
@@ -2970,10 +2629,7 @@ function addLaunchEntity(launch, activeTleText = _activeTleText) {
       REPLAY_TILE_SETTLE_DELAY_SEC,
       _replayCameraLaunchId !== launch.id,
     );
-    // preUpdate runs before Cesium evaluates entity CallbackProperties. Seed
-    // one state there and retain it through postRender so every consumer in
-    // that traversal sees the same timestamp. scene.frameState.frameNumber is
-    // advanced between some of those phases, so it is not a reliable cache key.
+
     const beginReplayFrame = () => {
       replayStateForFrame = sampleReplayState();
       return replayStateForFrame;
@@ -3107,8 +2763,7 @@ function addLaunchEntity(launch, activeTleText = _activeTleText) {
             : null;
         }
       } else {
-        // In-place write keeps one Cartesian3 for the mission's lifetime —
-        // the estimated branch previously reallocated per propagation.
+
         livePosition = samplePath(
           orbitPath,
           orbitProgressAtTime(nowMs, fallbackPeriodSec),
@@ -3149,17 +2804,14 @@ function addLaunchEntity(launch, activeTleText = _activeTleText) {
         gapPx: 12,
       });
     });
-    // Live satellite rings use a primitive collection so the core Satellite
-    // GMST transform can rotate their baked ECEF geometry without rebuilding
-    // it. Estimated launch-site-relative rings remain ordinary entities.
+
     const primitiveOrbitAdded = addMissionOrbitPrimitive(launch, orbitPath, satelliteTrack);
     if (!primitiveOrbitAdded) {
       _dataSource.entities.add({
         id: `rocket-orbit:${launch.id}`,
         polyline: {
           positions: orbitPath,
-          // The 3 px canvas gives the periodic dot room to read as round; the
-          // shader masks the ten intervening dashes down to a thin center stroke.
+
           width: 3,
           material: new MissionOrbitPatternMaterialProperty(
             Cesium.Color.fromCssColorString('#c084fc').withAlpha(0.95),
@@ -3212,9 +2864,7 @@ function addLaunchEntity(launch, activeTleText = _activeTleText) {
       polyline: {
         positions: ascentPath,
         width: 1.5,
-        // The animated vehicle uses Cartesian interpolation between these
-        // exact samples. Prevent Cesium from replacing each segment with a
-        // geodesic arc, which would visually separate the dot from the line.
+
         arcType: Cesium.ArcType.NONE,
         material: new Cesium.PolylineDashMaterialProperty({
           color: Cesium.Color.fromCssColorString('#7bed9f').withAlpha(0.8),
@@ -3287,8 +2937,7 @@ function ensureActiveTleLookup(token) {
 async function captureSatelliteDependency() {
   if (!_dataManager || _satelliteStateBeforeMission) return;
   _satelliteStateBeforeMission = {
-    // Effective visibility: a user enable still mid-activation is intent ON —
-    // capturing settled false would restore the user's enable away on exit.
+
     enabled: _dataManager.isEffectivelyEnabled?.('satellites')
       ?? _dataManager.isEnabled('satellites'),
     params: satelliteParamsAfterSpaceMissions(
@@ -3304,9 +2953,7 @@ async function captureSatelliteDependency() {
   _satelliteActivationPromise = activation;
   try {
     const activated = await activation;
-    // Space Missions without its satellite dependency is a broken replay
-    // surface; fail the mission enable so the manager's fail-closed path and
-    // the Context rollback see an honest failure instead of a silent success.
+
     if (
       token === _lifecycleToken
       && _enabled
@@ -3441,24 +3088,20 @@ const rocketLaunchesLayer = {
         .find((candidate) => entityLaunchId(candidate));
       viewer.scene.canvas.style.cursor = missionEntity ? 'pointer' : '';
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
-    // Apply horizon visibility before Cesium traverses and picks the scene.
-    // A postRender write is one frame late and can remain visibly stale when
-    // request-on-demand rendering stops after a globe camera move.
+
     _declutterHandler = viewer.scene.preRender.addEventListener(updateMissionFrame);
     initLaunchPadZonePrimitive();
   },
 
   async enable() {
     _enabled = true;
-    holdContinuousRender('rocket-launches'); // per-frame animator (perf wave 2)
+    holdContinuousRender('rocket-launches');
     _lifecycleToken++;
     _postTleRetryCount = 0;
     try {
       await this._enableBody();
     } catch (error) {
-      // Enable is a transaction: a failed dependency must not leave mission
-      // UI/datasource visible or the satellite snapshot retained (a retained
-      // snapshot makes the next enable skip dependency capture entirely).
+
       try {
         await this.disable();
       } catch (cleanupError) {
@@ -3501,7 +3144,6 @@ const rocketLaunchesLayer = {
     return requestMissionUpdate();
   },
 
-  /** Release only Space Mission camera ownership, preserving layer and selection state. */
   releaseCameraOwnership() {
     clearMissionRosterHover();
     stopMissionReplay();
@@ -3509,7 +3151,7 @@ const rocketLaunchesLayer = {
   },
 
   async destroy(viewer) {
-    releaseContinuousRender('rocket-launches'); // direct-destroy path (perf wave 2 fix)
+    releaseContinuousRender('rocket-launches');
     _enabled = false;
     _lifecycleToken++;
     _updateDirty = false;
@@ -3563,12 +3205,10 @@ const rocketLaunchesLayer = {
   attachDataManager(dataManager) { _dataManager = dataManager; },
 };
 
-/** Test seam for real layer lifecycle coverage with a recording host. */
 export function _setRocketMissionOverlayHostForTest(host = null) {
   _missionOverlayHost = host ? { ...DEFAULT_OVERLAY_HOST, ...host } : DEFAULT_OVERLAY_HOST;
 }
 
-/** Test seam that exercises the real selection/deselection path. */
 export function _setSelectedRocketMissionForTest(launchId = null) {
   setSelectedMission(launchId, Boolean(launchId));
 }

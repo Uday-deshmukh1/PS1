@@ -4,19 +4,6 @@ const MAX_FRAME_ATTEMPTS = 120;
 const MIN_TRACKED_RANGE_M = 150;
 const ZOOM_INERTIA_STATES = new WeakMap();
 
-/**
- * Preserve real-world model scale except when a very close tracked camera
- * would make the selected aircraft dominate the viewport.
- *
- * @param {object} options
- * @param {number} options.baseScale Asset's calibrated real-world scale.
- * @param {number} options.nativeRadiusM Asset bounding radius before scale.
- * @param {number} options.rangeM Camera-to-aircraft range.
- * @param {number} options.viewportHeightPx Rendered viewport height.
- * @param {number} options.fovyRad Vertical field of view.
- * @param {number} options.maximumPixelSize Maximum selected-model diameter.
- * @returns {number} Scale to apply to the model.
- */
 export function trackedModelScaleForPixelCap({
   baseScale,
   nativeRadiusM,
@@ -41,15 +28,6 @@ export function trackedModelScaleForPixelCap({
   return baseScale * (maximumPixelSize / projectedDiameterPx);
 }
 
-/**
- * Resolve the exact position already consumed by the tracked visual whenever
- * the layer exposes one, without advancing its CallbackProperty again.
- *
- * @param {Cesium.Entity} entity Tracked entity.
- * @param {Cesium.JulianDate} time Current viewer time.
- * @param {Cesium.Cartesian3} result Destination.
- * @returns {Cesium.Cartesian3|undefined} Camera-frame position.
- */
 export function trackedDisplayPositionForCamera(entity, time, result) {
   const displayedPosition = entity?.gevDisplayPosition?.();
   return displayedPosition
@@ -85,15 +63,6 @@ function acquireStableTrackedZoom(controller, entity) {
   };
 }
 
-/**
- * Keep a tracked-frame camera on the same side of its target and outside the
- * minimum readable range.
- *
- * @param {{position: Cesium.Cartesian3, direction: Cesium.Cartesian3}} camera Camera-like object.
- * @param {Cesium.Cartesian3} previousPosition Previous tracked-frame camera position.
- * @param {number} [minimumRangeM=MIN_TRACKED_RANGE_M] Minimum target range.
- * @returns {boolean} Whether the camera position was corrected.
- */
 export function clampTrackedCameraPosition(
   camera,
   previousPosition,
@@ -121,23 +90,6 @@ export function clampTrackedCameraPosition(
   return false;
 }
 
-/**
- * Apply an entity's requested follow offset once, then let Cesium's ENU
- * EntityView exclusively own continuous following.
- *
- * Cesium can retain the previous world-space camera position when tracking
- * switches across a large distance. The view then only rotates toward the new
- * aircraft, and the next zoom can drive the camera through the ellipsoid.
- * Applying the exact frame for the handoff makes selection deterministic. We
- * deliberately do not rebuild it every frame: Cesium's EntityView already
- * follows the same ENU entity, and two writers create sub-pixel camera jitter
- * that becomes visible at minimum range.
- *
- * @param {Cesium.Viewer} viewer Active viewer.
- * @param {Cesium.Entity} entity Newly tracked entity.
- * @param {Cesium.Cartesian3} viewFrom Desired camera offset in the tracked frame.
- * @returns {(() => void)|undefined} Disposer for this one tracked-frame owner.
- */
 export function applyTrackedCameraFrame(viewer, entity, viewFrom) {
   if (!viewer || !entity || !viewFrom) return;
   let attempts = 0;
@@ -160,23 +112,13 @@ export function applyTrackedCameraFrame(viewer, entity, viewFrom) {
     restoreZoomInertia();
   };
 
-  // preUpdate is deliberate. preRender fires after Cesium has prepared
-  // billboard/model draw state, so changing the tracked transform there makes
-  // the camera and target visual disagree for one frame (visible as a
-  // front/back oscillation). The controller then enforces the minimum range
-  // during the same update pass.
   remove = viewer.scene.preUpdate.addEventListener(() => {
     if (viewer.isDestroyed() || viewer.trackedEntity !== entity) {
       stop();
       return;
     }
     attempts += framed ? 0 : 1;
-    // Prefer the display cache exposed by the flight layer. Calling the
-    // CallbackProperty from preUpdate can advance dead reckoning again while
-    // Cesium's billboard/label still holds the prior visualizer sample. At a
-    // 150 m follow range that sub-frame difference becomes visible as the
-    // label swinging around the icon during an orbit, especially immediately
-    // after a 2D→3D→2D handoff.
+
     if (!framed) {
       const position = trackedDisplayPositionForCamera(
         entity,
@@ -205,9 +147,6 @@ export function applyTrackedCameraFrame(viewer, entity, viewFrom) {
       return;
     }
 
-    // Normal frames are intentionally read-only: EntityView is the sole
-    // continuous camera writer. Only a programmatic zoom that bypasses the
-    // controller's minimumZoomDistance needs correction.
     if (clampTrackedCameraPosition(viewer.camera, previousCameraPosition)) {
       Cesium.Cartesian3.clone(viewer.camera.position, cameraOffset);
       viewer.camera.lookAtTransform(viewer.camera.transform, cameraOffset);

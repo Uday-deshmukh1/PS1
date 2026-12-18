@@ -5,26 +5,6 @@ import {
   setOverlaySourceVisible,
 } from '../overlays/worldOverlay.js';
 
-/**
- * USGS earthquake discs — last 24 hours, M2.5+.
- *
- * Ellipse axes are STATIC (plain numbers), redefined only when a poll brings
- * new data. They must never become a `CallbackProperty` again: every entity
- * here is a `CLAMP_TO_GROUND` ellipse, and a per-frame axis re-tessellates its
- * ground primitive on EVERY frame. Measured on the shipped 58-event feed
- * (2026-08-20 QA hunt, parked camera over SF at 40 km):
- *
- *   58 discs, callback axes → 32.4 ms/frame, 30 fps
- *   58 discs, static axes   →  1.4 ms/frame, 60 fps
- *
- * The former ±15 % radius "pulse" was DROPPED to buy that back: an
- * imperceptible breathing wobble on a translucent ground disc is not worth
- * rebuilding 58 ground primitives 60 times a second. With no per-frame
- * animator left, the layer also no longer holds the render governor
- * continuous — the manager's `layer-tick` / `layer-visibility` requests
- * already cover every discrete mutation this layer makes.
- */
-
 const API_URL = 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson';
 
 export const EARTHQUAKE_OVERLAY_SOURCE_ID = 'earthquakes';
@@ -37,29 +17,12 @@ const DEFAULT_OVERLAY_HOST = Object.freeze({
   clearSource: clearOverlaySource,
 });
 
-/**
- * Color by depth:
- *  - Shallow (<70km): Red
- *  - Intermediate (70-300km): Orange
- *  - Deep (>300km): Yellow
- */
 function depthColor(depthKm) {
   if (depthKm < 70) return Cesium.Color.RED;
   if (depthKm < 300) return Cesium.Color.ORANGE;
   return Cesium.Color.YELLOW;
 }
 
-/**
- * Build the source-owned presentation for one ambient magnitude label.
- * Magnitude formatting deliberately remains here instead of moving into the
- * shared renderer.
- * @param {object} input
- * @param {string} input.id Stable USGS or deterministic fallback id.
- * @param {Cesium.Cartesian3} input.position Ground anchor shared with the pulse.
- * @param {number} input.magnitude USGS magnitude.
- * @param {string} input.accent Source-owned depth-band color.
- * @returns {object}
- */
 export function createEarthquakeOverlayEntry({ id, position, magnitude, accent }) {
   const mag = Number(magnitude);
   return {
@@ -81,7 +44,6 @@ export function createEarthquakeOverlayEntry({ id, position, magnitude, accent }
   };
 }
 
-/** Keep the largest events, with stable identity as the tie-break. */
 export function selectEarthquakeOverlayCohort(
   entries,
   limit = EARTHQUAKE_OVERLAY_COHORT_LIMIT,
@@ -96,17 +58,6 @@ export function selectEarthquakeOverlayCohort(
   )).slice(0, cap);
 }
 
-/**
- * Map one earthquake's raw plain values to a JSON-safe analyst record
- * (analyst query engine seam). Pure — no Cesium types. Missing/unknown
- * fields are null, never NaN/undefined. Falls back to an index-based id
- * when the USGS event id is absent.
- * @param {Object|null|undefined} raw - Plain values pulled off the entity:
- *   {id, mag, place, time, depth, lat, lon}.
- * @param {number} [index=0] - Position in the snapshot (fallback id only).
- * @returns {{id: string, magnitude: number|null, depthKm: number|null,
- *   lat: number|null, lon: number|null, timeMs: number|null, place: string|null}}
- */
 export function mapAnalystRecord(raw, index = 0) {
   const num = (v) => (Number.isFinite(v) ? v : null);
   const text = (v) => { const t = String(v ?? '').trim(); return t || null; };
@@ -116,7 +67,7 @@ export function mapAnalystRecord(raw, index = 0) {
     depthKm: num(raw?.depth),
     lat: num(raw?.lat),
     lon: num(raw?.lon),
-    timeMs: num(raw?.time), // USGS epoch ms
+    timeMs: num(raw?.time),
     place: text(raw?.place),
   };
 }
@@ -149,8 +100,7 @@ export function createEarthquakesLayer({ overlayHost = DEFAULT_OVERLAY_HOST } = 
 
   enable(viewer) {
     _enabled = true;
-    // No continuous-render hold: the discs are static geometry now, so the
-    // layer has no per-frame animator to keep the render loop alive for.
+
     if (_dataSource) _dataSource.show = true;
     overlayHost.setVisible(EARTHQUAKE_OVERLAY_SOURCE_ID, true);
   },
@@ -187,7 +137,7 @@ export function createEarthquakesLayer({ overlayHost = DEFAULT_OVERLAY_HOST } = 
         const place = feature.properties.place;
         const time = feature.properties.time;
 
-        if (mag < 2.5) continue; // Skip micro-quakes
+        if (mag < 2.5) continue;
 
         count++;
         const baseRadius = Math.pow(2, mag) * 1000;
@@ -202,8 +152,7 @@ export function createEarthquakesLayer({ overlayHost = DEFAULT_OVERLAY_HOST } = 
           id: `earthquake:${stableId}`,
           position,
           ellipse: {
-            // Static axes — see the module header. A CallbackProperty here
-            // re-tessellates the clamped ground geometry every frame.
+
             semiMajorAxis: baseRadius,
             semiMinorAxis: baseRadius,
             material: new Cesium.ColorMaterialProperty(
@@ -215,7 +164,7 @@ export function createEarthquakesLayer({ overlayHost = DEFAULT_OVERLAY_HOST } = 
             heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
           },
           properties: {
-            // Analyst seam (additive): the USGS event id (e.g. "us7000abcd").
+
             usgsId: feature.id ?? null,
             mag,
             place,
@@ -269,14 +218,6 @@ export function createEarthquakesLayer({ overlayHost = DEFAULT_OVERLAY_HOST } = 
     _lastError = null;
   },
 
-  /**
-   * Snapshot the layer's in-memory earthquake records as plain JSON-safe
-   * objects for the analyst query engine. On-demand only (called at most
-   * once per spoken query) — zero per-frame cost, no listeners, no caching.
-   * Returns [] while the layer is disabled or empty.
-   * @param {number} [maxCount=2000] - Maximum records to return (truncation).
-   * @returns {Array<Object>} See mapAnalystRecord for the record shape.
-   */
   getAnalystRecords(maxCount = 2000) {
     if (!_dataSource || !_dataSource.show) return [];
     const entities = _dataSource.entities.values;
