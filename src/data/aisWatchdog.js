@@ -33,6 +33,19 @@ export function isLiveAisStatus(status) {
   return status === 'live';
 }
 
+/**
+ * Strictly interpret an AISSTREAM_SILENCE_TIMEOUT_MS-style override.
+ *
+ * Deliberately not `Number(raw)`: an exported-but-empty or whitespace value
+ * coerces to 0, which would silently disable the watchdog — a failure mode
+ * that hides itself, because the feature it disables is the one that reports
+ * failure. Only a literal 0 is the kill switch; anything unparseable falls
+ * back to the default and says so once.
+ *
+ * @param {string|number|undefined|null} raw
+ * @param {(message: string) => void} [warn]
+ * @returns {{kind: 'default'|'off'|'timeout', value?: number}}
+ */
 export function parseSilenceTimeoutEnv(raw, warn) {
   if (raw === undefined || raw === null) return { kind: 'default' };
   const text = String(raw).trim();
@@ -55,6 +68,24 @@ const DEFAULT_CLOCK = Object.freeze({
   mono: () => performance.now(),
 });
 
+/**
+ * Create an AISStream watchdog state machine.
+ *
+ * The caller must invoke `configure()` before the first `tick()` so the
+ * machine knows whether a key and a websocket transport exist.
+ *
+ * @param {Object} [options]
+ * @param {number} [options.staleMs]
+ * @param {number} [options.recycleAfterMs]
+ * @param {number[]} [options.backoffMs]
+ * @param {number} [options.downRetryMs]
+ * @param {number} [options.authProbeMs]
+ * @param {number} [options.startGeneration] Seed for the socket-generation
+ *   counter. MUST be the caller's module-lifetime high-water mark so that a
+ *   disposal never re-issues a generation a late handler still refers to.
+ * @param {{wall: function, mono: function}} [options.clock]
+ * @returns {Object} watchdog handle
+ */
 export function createAisWatchdog(options = {}) {
   const staleMs = positiveOr(options.staleMs, AIS_WATCHDOG_DEFAULTS.staleMs);
   const recycleAfterMs = Math.max(
@@ -95,6 +126,11 @@ export function createAisWatchdog(options = {}) {
     return reconnectAttempt > backoffMs.length;
   }
 
+  /**
+   * Count a failed session and pick the next attempt time, BY FAILURE CLASS.
+   * @param {string} kind 'transport' | 'auth' | 'rate-limit'
+   * @param {number} [retryAfterMs] Server-supplied delay (429 Retry-After).
+   */
   function scheduleRetry(kind, retryAfterMs) {
     const monoNow = clock.mono();
 
@@ -133,6 +169,14 @@ export function createAisWatchdog(options = {}) {
     return [{ type: 'terminate', generation: generationToKill, reason }];
   }
 
+  /**
+   * Declare the environment. Safe to call repeatedly (the adapter calls it on
+   * every request so a key added to .env mid-session is picked up).
+   *
+   * @param {{hasKey: boolean, hasTransport?: boolean, silenceWatch?: boolean,
+   *   keyFingerprint?: string|null}} env
+   * @returns {Array<Object>} actions
+   */
   function configure(env) {
     silenceWatchArmed = env.silenceWatch !== false;
 
@@ -173,6 +217,15 @@ export function createAisWatchdog(options = {}) {
     return [];
   }
 
+  /**
+   * Advance time. Returns the actions the adapter must perform, in order.
+   *
+   * A 'connect' is never returned while a socket is owned, and the machine
+   * releases the slot in the same step it emits a 'terminate' — so a reconnect
+   * can only ever follow a terminate, never race it.
+   *
+   * @returns {Array<Object>} actions
+   */
   function tick() {
     if (status === 'missing-key' || status === 'unsupported') return [];
     const monoNow = clock.mono();
@@ -244,6 +297,14 @@ export function createAisWatchdog(options = {}) {
     return [];
   }
 
+  /**
+   * A classified failure. Treated as definitive: terminate now and schedule
+   * by class, rather than waiting out the silence budget for a socket we
+   * already know is bad.
+   *
+   * @param {number} eventGeneration
+   * @param {{kind?: string, message?: string, retryAfterMs?: number}} [detail]
+   */
   function onFailure(eventGeneration, detail = {}) {
     if (!ownsGeneration(eventGeneration)) return [];
     const kind = AIS_FAILURE_KINDS.includes(detail.kind) ? detail.kind : 'transport';

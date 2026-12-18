@@ -1,4 +1,15 @@
 #!/usr/bin/env node
+/**
+ * Deterministic QA for the detection overlay's bounded two-lane label pipeline.
+ *
+ * Run:
+ *   node scripts/qa-labels.mjs --url http://localhost:4173
+ *
+ * The harness replaces only the three detection read APIs in the loaded page.
+ * It does not enable their network pollers or mutate repository data. The field
+ * contains 12,000 stable observations and is sampled while the global camera
+ * makes a small orbit.
+ */
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -258,6 +269,8 @@ async function main() {
       () => window.__godsEyeView?.viewer && window.__godsEyeView?.styleManager,
       { timeout: 60000, polling: 100 },
     );
+
+    // Let that callback start, then cancel it before establishing the global
 
     await new Promise((resolve) => setTimeout(resolve, 600));
     await page.evaluate(() => window.__godsEyeView.viewer.camera.cancelFlight());

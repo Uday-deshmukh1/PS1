@@ -6,6 +6,13 @@ const CITY_FILES = [
   { id: 'san-francisco', bbox: [-122.55, 37.70, -122.35, 37.84], loader: () => import('./local_data/neighborhoods/san-francisco.json', { with: { type: 'json' } }) },
 ];
 
+/**
+ * city id → memoized loader. Failures are NOT memoized: a transient
+ * chunk-load error used to cache an empty array forever, silently demoting
+ * every later neighborhood ask to the slow live-Overpass ladder for the rest
+ * of the session, indistinguishably from "not in a covered city".
+ * @type {Map<string, () => Promise<Array>>}
+ */
 const _cityLoaders = new Map();
 
 function normalize(s) {
@@ -83,6 +90,14 @@ async function loadCity(city) {
   }
 }
 
+/**
+ * Look up a bundled neighborhood polygon for a point + name.
+ * @param {number} lat
+ * @param {number} lon
+ * @param {string} matchName - the geocoder's canonical place name (e.g. "Marina District")
+ * @returns {Promise<{ring:[number,number][], name:string}|null>} the outer ring + matched
+ *   neighborhood name, or null when the point isn't in a covered city / no match.
+ */
 export async function lookupNeighborhoodRing(lat, lon, matchName) {
   const city = CITY_FILES.find((c) => lon >= c.bbox[0] && lat >= c.bbox[1] && lon <= c.bbox[2] && lat <= c.bbox[3]);
   if (!city) return null;

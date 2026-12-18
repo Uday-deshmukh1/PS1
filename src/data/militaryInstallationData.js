@@ -17,6 +17,11 @@ const LABEL_BY_CLASS = {
 
 const MAX_FOOTPRINT_POINTS = 400;
 
+/**
+ * Human-readable label for an unnamed feature's class.
+ * @param {string} klass Installation class.
+ * @returns {string} Display label, never empty.
+ */
 export function humanizeInstallationClass(klass) {
   const key = String(klass || '').trim().toLowerCase();
   if (LABEL_BY_CLASS[key]) return LABEL_BY_CLASS[key];
@@ -67,6 +72,12 @@ function footprintFrom(element) {
   return points;
 }
 
+/**
+ * Convert a safe, server-filtered Overpass payload into display records.
+ * @param {{elements?: Array}} payload
+ * @param {string} [retrievedAt]
+ * @returns {{records: Array, droppedCount: number}}
+ */
 export function normalizeMilitaryInstallations(payload, retrievedAt = new Date().toISOString()) {
   const records = [];
   const ids = new Set();
@@ -105,6 +116,7 @@ export function normalizeMilitaryInstallations(payload, retrievedAt = new Date()
   return { records, droppedCount };
 }
 
+/** @param {unknown} value @returns {boolean} */
 export function isValidInstallationBoundingBox(value) {
   const box = value || {};
   const south = Number(box.south);

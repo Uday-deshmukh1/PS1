@@ -20,6 +20,11 @@ function ringCentroid(ring) {
   return { lon: sx / ring.length, lat: sy / ring.length };
 }
 
+/**
+ * Convert one runtime annotation object to a GeoJSON Feature.
+ * @param {object} anno - A runtime annotation (as produced by the engine).
+ * @returns {object|null} A GeoJSON Feature, or null if `anno` can't form a valid geometry.
+ */
 export function annotationToFeature(anno) {
   if (!anno || typeof anno !== 'object' || !VALID_TYPES.has(anno.type)) return null;
   const type = anno.type;
@@ -75,6 +80,13 @@ export function annotationToFeature(anno) {
   return { type: 'Feature', geometry, properties };
 }
 
+/**
+ * Convert a GeoJSON Feature back to a runtime annotation object (semantic fields only —
+ * the importer adds render state). Fails CLOSED: returns null for any malformed feature,
+ * unknown `gev:type`, or geometry that doesn't match the declared type.
+ * @param {object} feature - A GeoJSON Feature produced by {@link annotationToFeature}.
+ * @returns {object|null}
+ */
 export function featureToAnnotation(feature) {
   if (!feature || feature.type !== 'Feature' || !feature.geometry || !feature.properties) return null;
   const g = feature.geometry;
@@ -152,6 +164,12 @@ export function featureToAnnotation(feature) {
   return out;
 }
 
+/**
+ * Convert an array of runtime annotations to a GeoJSON FeatureCollection.
+ * Marks that can't form a valid geometry are dropped (not thrown).
+ * @param {Array<object>} annotations
+ * @returns {{type:'FeatureCollection', features: object[]}}
+ */
 export function annotationsToFeatureCollection(annotations) {
   const features = (Array.isArray(annotations) ? annotations : [])
     .map(annotationToFeature)
@@ -159,6 +177,12 @@ export function annotationsToFeatureCollection(annotations) {
   return { type: 'FeatureCollection', features };
 }
 
+/**
+ * Convert a GeoJSON FeatureCollection back to runtime annotation objects.
+ * Malformed features are skipped (fail-closed per feature), never throwing.
+ * @param {object} collection
+ * @returns {Array<object>}
+ */
 export function featureCollectionToAnnotations(collection) {
   if (!collection || collection.type !== 'FeatureCollection' || !Array.isArray(collection.features)) return [];
   return collection.features.map(featureToAnnotation).filter(Boolean);

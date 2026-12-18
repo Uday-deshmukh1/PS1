@@ -73,28 +73,50 @@ export const WORLD_OVERLAY_OCCLUDER_SELECTORS = Object.freeze([
   '#cockpit-signal-stream',
 ]);
 
+/** @typedef {{x:number,y:number,w:number,h:number}} OverlayRect */
+/**
+ * @typedef {object} WorldOverlayEntry
+ * @property {string} id Stable identity within the source.
+ * @property {string} source Owning source id.
+ * @property {Cesium.Cartesian3|function():Cesium.Cartesian3} position
+ * @property {'label'|'track'|'card'|'thumbnail'|'selected'|'tracked'} variant
+ * @property {string} [accessibilityLabel] Accessible name for an actionable card.
+ * @property {function():*} [activate] Keyboard/assistive activation callback.
+ */
+/**
+ * @typedef {object} WorldOverlaySourceOptions
+ * @property {boolean} [visible=true]
+ * @property {boolean} [hideInCockpit=false]
+ * @property {number} [alpha=1]
+ * @property {number} [cohortLimit=256] Ambient surplus retained per domain.
+ * @property {number} [collisionCapacity=96] Shared domain paint budget.
+ * @property {boolean} [moving=false] Enables bounded interval re-solves.
+ * @property {number} [solveIntervalMs=125]
+ */
+
+/** @type {Cesium.Viewer|null} */
 let _viewer = null;
-
+/** @type {HTMLElement|null} */
 let _root = null;
-
+/** @type {HTMLCanvasElement|null} */
 let _canvas = null;
-
+/** @type {CanvasRenderingContext2D|null} */
 let _ctx = null;
-
+/** @type {HTMLElement|null} Focusable mirror of painted actionable cards. */
 let _accessibilityRoot = null;
-
+/** @type {HTMLElement|null} */
 let _accessibilityList = null;
-
+/** @type {HTMLElement|null} */
 let _accessibilityStatus = null;
 let _accessibilitySignature = '';
 const _accessibleActivatorByKey = new Map();
-
+/** @type {HTMLCanvasElement|null} Host-owned detection blend-isolation surface. */
 let _detectionSurface = null;
-
+/** @type {CanvasRenderingContext2D|null} */
 let _detectionCtx = null;
-
+/** @type {Function|null} */
 let _removePostRender = null;
-
+/** @type {Function|null} */
 let _removeMoveEnd = null;
 let _resizeObserver = null;
 let _mutationObserver = null;
@@ -117,18 +139,19 @@ let _canvasDpr = 1;
 
 let _frameStamp = 0;
 
+/** @type {Map<string, object>} */
 const _sources = new Map();
-
+/** @type {Array<object>} Append-only iteration order for `_sources`. */
 const _sourceList = [];
-
+/** @type {Map<string, object>} Source-owned painters hosted in fixed lanes. */
 const _customPaintLanes = new Map();
-
+/** @type {Array<object>} Stable registration order for custom painters. */
 const _customPaintLaneList = [];
-
+/** @type {Map<string, object>} */
 const _domains = new Map();
-
+/** @type {Array<object>} Append-only iteration order for `_domains`. */
 const _domainList = [];
-
+/** @type {Map<string, object>} */
 const _records = new Map();
 const _scratchViewProjection = new Cesium.Matrix4();
 const _viewProjectionScalars = {};
@@ -248,6 +271,15 @@ function zeroDemandEntry(value, key, map) {
   map.set(key, 0);
 }
 
+/**
+ * Amortized prune for a keyed index that is rebuilt every frame but only
+ * grows when a source publishes new identities. Clearing unconditionally
+ * reallocates the backing hash table per domain per frame, so the index is
+ * dropped only once it dwarfs the live cohort — the same policy the arbiter
+ * applies to its per-solve key stamps.
+ * @param {Map<string, object>} index
+ * @param {number} liveCount
+ */
 function pruneKeyedIndex(index, liveCount) {
   if (index.size > liveCount * 4 + 64) index.clear();
 }
@@ -268,6 +300,34 @@ export function paintLaneForOverlayEntry(entry = {}) {
   return PAINT_LANE_INDEX.get('ambient-label');
 }
 
+/**
+ * Validate and copy a source entry into the shared presentation contract.
+ * Source-specific objects remain opaque in `metadata`; they are never read by
+ * the renderer.
+ * @param {string} sourceId
+ * @param {object} entry
+ * @returns {WorldOverlayEntry}
+ */
+/**
+ * Snapshot an entry's optional occlusion-test anchor into a host-owned
+ * Cartesian3, mirroring the flights layer's `info.cullPosition || bb.position`
+ * idiom: a source whose render anchor can land at or below the ellipsoid
+ * (ground floor + lift in a negative-geoid region) supplies a LIFTED point
+ * here so the horizon test judges the real surface instead of false-hiding it
+ * near the limb. The render position stays datum-correct and untouched.
+ *
+ * Resolved exactly ONCE per setEntries and never re-read on the paint path:
+ * - the property is read a single time, so an accessor-backed field is
+ *   invoked once rather than once per validated component;
+ * - a throwing accessor is contained here — it degrades that one entry to
+ *   "no cull anchor" instead of aborting normalization for the whole source;
+ * - the components are copied into a fresh Cartesian3, so a caller mutating
+ *   or recycling its own vector after publishing cannot feed NaN (or a moved
+ *   point) to the per-frame occluder.
+ *
+ * @param {object} entry - Raw source entry.
+ * @returns {?Cesium.Cartesian3} Host-owned lifted anchor, or null.
+ */
 function snapshotCullPosition(entry) {
   let candidate;
   try {
@@ -477,6 +537,14 @@ function isProtected(entry) {
     || paintLaneForOverlayEntry(entry) >= PAINT_LANE_INDEX.get('selected');
 }
 
+/**
+ * Bound one source/domain's ambient surplus without evicting protected items.
+ * `LabelArbiter` performs the later cross-source, screen-space selection.
+ * @param {Array<WorldOverlayEntry>} entries
+ * @param {number} limit
+ * @param {Set<string>} [incumbentKeys]
+ * @returns {Array<WorldOverlayEntry>}
+ */
 export function selectBoundedOverlayCohort(entries, limit = DEFAULT_COHORT_LIMIT, incumbentKeys = new Set()) {
   const cap = Math.max(1, Math.min(MAX_SOURCE_COHORT_LIMIT, Math.floor(Number(limit) || DEFAULT_COHORT_LIMIT)));
   const protectedEntries = [];
@@ -593,6 +661,17 @@ function inertPaintLaneHandle() {
   return { surface: null, setActive() {}, requestPaint() {}, unregister() {} };
 }
 
+/**
+ * Register a source-owned painter behind one deterministic host lane. The
+ * callback receives the host's already-sized/clipped Canvas2D target plus the
+ * frame's shared matrix, keyhole, occluder, and UI rectangles. It must not
+ * clear or resize the target. The detection target is a host-owned sibling
+ * surface used only to preserve element-level scene blending.
+ * @param {string} laneId One of `WORLD_OVERLAY_PAINT_LANES`.
+ * @param {function(object):void} painter Source-owned paint callback.
+ * @param {{id?:string,active?:boolean,target?:'shared'|'detection',shouldPaint?:function(object):boolean}} [options]
+ * @returns {{surface:HTMLCanvasElement|null,setActive:function(boolean):void,requestPaint:function():void,unregister:function():void}}
+ */
 export function registerWorldOverlayPaintLane(laneId, painter, options = {}) {
   if (_destroyed) return inertPaintLaneHandle();
   if (!PAINT_LANE_INDEX.has(laneId)) {
@@ -648,6 +727,12 @@ export function registerWorldOverlayPaintLane(laneId, painter, options = {}) {
   };
 }
 
+/**
+ * Replace all entries owned by a source atomically.
+ * @param {string} sourceId
+ * @param {object[]} entries
+ * @param {WorldOverlaySourceOptions} [options]
+ */
 export function setOverlayEntries(sourceId, entries, options = {}) {
   if (_destroyed) return;
   if (!Array.isArray(entries)) throw new TypeError('WorldOverlay entries must be an array');
@@ -664,6 +749,11 @@ export function setOverlayEntries(sourceId, entries, options = {}) {
   invalidateHost();
 }
 
+/**
+ * Insert or replace one entry without rebuilding another source.
+ * @param {string} sourceId
+ * @param {object} entry
+ */
 export function upsertOverlayEntry(sourceId, entry) {
   if (_destroyed) return;
   const source = getOrCreateSource(sourceId);
@@ -674,6 +764,12 @@ export function upsertOverlayEntry(sourceId, entry) {
   invalidateHost();
 }
 
+/**
+ * Remove one entry by stable identity.
+ * @param {string} sourceId
+ * @param {string} entryId
+ * @returns {boolean}
+ */
 export function removeOverlayEntry(sourceId, entryId) {
   if (_destroyed) return false;
   const source = _sources.get(assertSourceId(sourceId));
@@ -688,6 +784,11 @@ export function removeOverlayEntry(sourceId, entryId) {
   return true;
 }
 
+/**
+ * Remove all entries while retaining the source's registration/options.
+ * @param {string} sourceId
+ * @returns {boolean}
+ */
 export function clearOverlaySource(sourceId) {
   if (_destroyed) return false;
   const source = _sources.get(assertSourceId(sourceId));
@@ -703,6 +804,11 @@ export function clearOverlaySource(sourceId) {
   return true;
 }
 
+/**
+ * Enable/disable one registered source.
+ * @param {string} sourceId
+ * @param {boolean} visible
+ */
 export function setOverlaySourceVisible(sourceId, visible) {
   if (_destroyed) return;
   const source = getOrCreateSource(sourceId);
@@ -724,6 +830,12 @@ function updateEntryDiagnostics() {
   _diagnostics.entriesBySource = entriesBySource;
 }
 
+/**
+ * Return the most recently published painted box (valid until next frame).
+ * @param {string} sourceId
+ * @param {string} entryId
+ * @returns {(OverlayRect & {sourceId:string,entryId:string})|null}
+ */
 export function getOverlayPaintRect(sourceId, entryId) {
   if (_destroyed) return null;
   const key = entryKey(String(sourceId), String(entryId));
@@ -732,6 +844,13 @@ export function getOverlayPaintRect(sourceId, entryId) {
   return rect && rect.key === key && rect.stamp === _frameStamp ? rect : null;
 }
 
+/**
+ * Resolve the topmost interactive world-overlay entry at CSS-pixel coords.
+ * @param {number} x
+ * @param {number} y
+ * @param {{sourceId?:string,collisionGroup?:string,filter?:Function}} [options]
+ * @returns {{sourceId:string,entryId:string,entry:WorldOverlayEntry,rect:OverlayRect}|null}
+ */
 export function hitTestWorldOverlay(x, y, options = {}) {
   if (_destroyed || !Number.isFinite(x) || !Number.isFinite(y)) return null;
   for (let i = _hitRectCount - 1; i >= 0; i--) {
@@ -745,6 +864,7 @@ export function hitTestWorldOverlay(x, y, options = {}) {
   return null;
 }
 
+/** @returns {object} Copy of the stable diagnostic facade shape. */
 export function getWorldOverlayDiagnostics() {
   const paintedBySource = {};
   for (let i = 0; i < _paintedSourceKeys.length; i++) {
@@ -1849,6 +1969,10 @@ function createDevFacade() {
   window.__gevWorldOverlay = { getDiagnostics: getWorldOverlayDiagnostics };
 }
 
+/**
+ * Initialize the singleton host. Repeated calls for the same viewer are no-op.
+ * @param {Cesium.Viewer} viewer
+ */
 export function initWorldOverlay(viewer) {
   if (!viewer?.scene?.postRender?.addEventListener) {
     throw new TypeError('initWorldOverlay requires a Cesium viewer with scene.postRender');

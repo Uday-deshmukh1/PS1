@@ -13,6 +13,14 @@ export class OrbitController {
     this._removeListener = null;
   }
 
+  /**
+   * Start orbiting around a target position.
+   * @param {Cesium.Cartesian3} targetCartesian - The point to orbit around
+   * @param {object} options
+   * @param {number} options.radius - Distance from target in meters
+   * @param {number} options.pitch - Tilt angle in degrees (negative = looking down)
+   * @param {number} options.speed - Degrees per second (default 6)
+   */
   start(targetCartesian, options = {}) {
     if (!targetCartesian) return;
 
@@ -56,6 +64,12 @@ export class OrbitController {
     this.viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
   }
 
+  /**
+   * Toggle orbit on/off.
+   * @param {Cesium.Cartesian3} targetCartesian - Required when starting
+   * @param {object} options - Passed to start()
+   * @returns {boolean} Whether orbit is now active
+   */
   toggle(targetCartesian, options) {
     if (this.active) {
       this.stop();

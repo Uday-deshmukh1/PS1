@@ -77,6 +77,7 @@ try {
   for (const leg of FLIGHT_LEGS) {
     const report = await page.evaluate(async (spec) => {
       const { viewer } = window.__godsEyeView;
+      // No window.Cesium global (qa-cctv-v2 / qa-height-datum precedent) —
 
       const Cartesian3 = viewer.camera.position.constructor;
       await new Promise((resolve) => {

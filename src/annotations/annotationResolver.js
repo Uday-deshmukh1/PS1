@@ -38,6 +38,30 @@ function linkAbort(controller, externalSignal) {
   return () => externalSignal.removeEventListener('abort', onAbort);
 }
 
+/**
+ * Resolve a single annotation target to a normalized world anchor.
+ *
+ * @param {object} opts
+ * @param {Cesium.Viewer} opts.viewer
+ * @param {string} [opts.target]      Place name to geocode.
+ * @param {number} [opts.latitude]    Explicit latitude (wins over target).
+ * @param {number} [opts.longitude]   Explicit longitude.
+ * @param {boolean} [opts.footprint]  Try to trace the real OSM outline ring.
+ * @param {string} [opts.entityKind]  Voice model's entity FACT ('building'|'compound'|
+ *                                    'district'|'street'|'point_feature') — refines scope
+ *                                    routing and the point-first contract; never a style choice.
+ * @param {boolean} [opts.deferFootprint]  Progressive mode: return the anchor immediately
+ *                                    (ring:null) plus a `resolveOutline()` continuation the
+ *                                    caller runs AFTER drawing, upgrading the mark in place.
+ * @returns {Promise<null | {
+ *   lon: number, lat: number, height: number,
+ *   ring: Array<[number, number]> | null,
+ *   label: string | null, source: string,
+ *   viewport: object | null,
+ *   resolveOutline?: () => Promise<undefined | null | { rateLimited: true, retryAfterMs: number | null }
+ *     | { ring, footprintKind, buildingHeight, synthesized, lat, lon, height }>,
+ * }>}
+ */
 export async function resolveAnnotationTarget({
   viewer, target, latitude, longitude, footprint = false, intent = 'the_thing',
   entityKind = null, labelHint = null, deferFootprint = false, screenX, screenY, signal,
@@ -345,6 +369,16 @@ const GROUNDS_RADIUS_M = 300;
 const GROUNDS_RADIUS_MIN_M = 150;
 const GROUNDS_RADIUS_MAX_M = 1200;
 
+/**
+ * Synthesize an approximate circular AREA by buffering a label point. Returns a ring
+ * marked `synthesized:true` so the renderers draw it "approximate" (dashed/feathered),
+ * never as an authoritative boundary (research §8.6 invariant 3). Pure local math — no
+ * Overpass call — so it always succeeds and adds no proxy/rate-limit cost.
+ * @param {number} lat
+ * @param {number} lon
+ * @param {number} radiusM
+ * @returns {{ring:[number,number][], kind:'area', heightM:null, synthesized:true}}
+ */
 function synthesizeBufferedArea(lat, lon, radiusM) {
   const mPerDegLat = 111320;
   const mPerDegLon = mPerDegLat * Math.cos((lat * Math.PI) / 180);
@@ -360,6 +394,14 @@ function synthesizeBufferedArea(lat, lon, radiusM) {
   return { ring, kind: 'area', heightM: null, synthesized: true };
 }
 
+/**
+ * Radius (m) for a synthesized grounds disc, sized to the place's Google Places
+ * `viewport` (a lat/lng box) when one is available: half its diagonal, clamped to
+ * a sane band. Google never returns a polygon, but the viewport frames the real
+ * feature, so this is far better than a blind constant. Falls back to
+ * GROUNDS_RADIUS_M when there is no viewport.
+ * @param {{low:{latitude:number,longitude:number},high:{latitude:number,longitude:number}}|null} viewport
+ */
 function groundsRadiusFromViewport(viewport) {
   const lo = viewport?.low;
   const hi = viewport?.high;
@@ -444,6 +486,17 @@ function normalizeGeocodeViewport(vp) {
 
 const placesCache = new Map();
 
+/**
+ * View-biased Google Places TEXT SEARCH for a named landmark/POI. Geocoding
+ * scatters obscure monument/POI names across the city; a Text Search biased to
+ * the view centre lands on the ACTUAL feature near what the user is looking at.
+ * Goes through the `/api/google/text-search` proxy (key stays server-side) and
+ * returns the closest result, or null on no-match / transient failure. The
+ * `viewport` (a lat/lng bounding box framing the place, or null) is carried
+ * through so the resolver can SIZE a fallback grounds disc to the real feature.
+ * @returns {Promise<null | { lat:number, lon:number, label:string|null, distanceM:number,
+ *   viewport:{low:{latitude:number,longitude:number},high:{latitude:number,longitude:number}}|null }>}
+ */
 async function placesTextSearch(query, centerLat, centerLon, radiusM, signal) {
   const q = String(query || '').trim();
   if (!q || !Number.isFinite(centerLat) || !Number.isFinite(centerLon)) return null;
@@ -879,6 +932,26 @@ function perpDistance(p, a, b) {
   return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
 }
 
+/**
+ * Fetch the best-matching OSM polygon near a point and classify it as a single
+ * `building` (small footprint, gets extruded into a volume) or an `area` (a
+ * named district / campus / compound / park, draped as a flat outline).
+ *
+ * Buildings are searched in a tight radius; areas use a wide radius because a
+ * named compound like the Presidio (~6 km²) has its boundary nodes well over a
+ * kilometre from the geocoded centroid. `out geom` returns full geometry for any
+ * way/relation with a node inside the radius. NAMED water bodies (lakes /
+ * reservoirs, `natural=water`) are first-class candidates: without them the true
+ * feature for "Lady Bird Lake" is never in the set and a shoreline park NAMED
+ * AFTER the lake wins on word overlap instead (field test 9).
+ *
+ * Selection `mode`:
+ *   'loose'  — default word-overlap scoring (generic POIs/compounds).
+ *   'strict' — named, non-building, district-sized areas only (neighborhood fallback).
+ *   'point'  — point-like targets: (almost) exactly-named, monument-scale polygons only.
+ *
+ * @returns {Promise<null | { ring: Array<[number,number]>, kind: 'building'|'area', heightM: number|null }>}
+ */
 async function fetchFootprint(lat, lon, query, scope, signal, mode = 'loose') {
 
   const cacheKey = `fp|${mode}|${lat.toFixed(5)},${lon.toFixed(5)}|${query.toLowerCase()}`;
@@ -920,6 +993,30 @@ async function fetchFootprint(lat, lon, query, scope, signal, mode = 'loose') {
 
 const ENCLOSING_RADIUS_M = 600;
 
+/**
+ * Find the REAL enclosing "grounds / compound / campus" polygon containing a point
+ * — the smallest NAMED, NON-building `leisure` / `landuse` / `boundary` / `amenity`
+ * / `natural=water` polygon that geometrically CONTAINS it. (Water is in the sweep
+ * because a lake asked for as a compound — "Lady Bird Lake", entityKind:compound —
+ * anchors IN the water; without the tag it could never match.) This is "one level
+ * up" the spatial
+ * hierarchy from a building (e.g. the Texas Capitol dome → "Capitol Square",
+ * leisure=park). OSM has no deterministic "parent polygon" call and the canonical
+ * compound name is rarely what the user utters ("grounds", not "Capitol Square"),
+ * so SELECTION is by containment → smallest area, with a name-match only as a
+ * tiebreak BONUS (never a filter). See docs/compound-containment-research.md §1.4–1.5.
+ *
+ * Modeled on fetchLocalMonument: a 12 s fail-fast (an enrichment, not worth blocking
+ * narration — and narration no longer waits on it since outlines went progressive, so
+ * the budget can absorb a slow Overpass mirror instead of stranding the mark a point),
+ * and the result cached by ~1 km coord bucket so a whole grounds batch costs ONE
+ * query. Follows the file's tri-state convention:
+ *   - `{ ring, kind:'area', heightM:null }` (synthesized:false — a REAL footprint),
+ *   - `null` on a DEFINITIVE no-enclosing-polygon (got a response, nothing contained), or
+ *   - `undefined` on a TRANSIENT Overpass failure (timeout / network — a retry may yet find it).
+ *
+ * @returns {Promise<undefined | null | { ring: Array<[number,number]>, kind: 'area', heightM: null }>}
+ */
 async function fetchEnclosingArea(lat, lon, signal, query = '') {
   const cacheKey = `${lat.toFixed(2)},${lon.toFixed(2)}`;
   const cached = cacheRead(enclosingAreaCache, cacheKey);
@@ -1402,6 +1499,20 @@ function shortLabel(formattedAddress) {
   return String(formattedAddress).split(',')[0].trim() || null;
 }
 
+/**
+ * Region ring for ANALYST queries ("how many flights over Texas / the Alps") —
+ * a name-only entry point that reuses this module's boundary machinery
+ * without the annotation pipeline. Natural Earth pack first (offline,
+ * instant; largest-area match is correct for a global name-only ask), then
+ * geocode + admin boundary for states/countries/counties (Tier A disk-cached
+ * Overpass, so repeat asks are instant). Returns null when the name doesn't
+ * resolve to a region-like boundary — the analyst engine reports that
+ * honestly rather than silently scoping to nothing.
+ *
+ * @param {string} name  e.g. "Texas", "the Alps", "France", "Gulf of Mexico"
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<{name:string, ring:Array<[number,number]>}|null>}
+ */
 export async function resolveRegionRingForQuery(name, signal) {
   const q = String(name || '').trim();
   if (!q) return null;

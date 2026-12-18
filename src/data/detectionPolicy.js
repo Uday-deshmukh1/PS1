@@ -9,6 +9,28 @@ export const AIRCRAFT_BRACKET_ALPHA_FLOOR = 0.35;
 
 export const AIRCRAFT_BRACKET_FLOOR_ANCHOR = 0.01;
 
+/**
+ * The AIR bracket alpha floor for a given OUTSIDE opacity setting.
+ *
+ * Piecewise linear through three fixed points, chosen so the control is honest
+ * across its whole travel while the shipped look does not move:
+ *
+ *   slider 0    → 0     off means off; the operator's zero stays authoritative
+ *   slider 0.01 → 0.35  EXACTLY the shipped constant at the default, so the
+ *                       approved look is reproduced unchanged (above the
+ *                       anchor the floor rises smoothly — 0.05 ≈ 0.376)
+ *   slider 1.0  → 1.0   the boost decays to nothing: at full opacity the floor
+ *                       equals the label alpha and stops overriding at all
+ *
+ * Strictly increasing, so every step of the slider changes the picture and
+ * there is no dead zone at either end — which was the whole complaint.
+ *
+ * A non-finite input falls back to the anchor: an unreadable setting should
+ * reproduce the approved default, never silently blank the brackets.
+ *
+ * @param {number} outsideOpacity - Keyhole outside opacity, 0-1.
+ * @returns {number} Alpha floor for AIR brackets, 0-1.
+ */
 export function aircraftBracketAlphaFloor(outsideOpacity) {
   const raw = Number(outsideOpacity);
   const outside = Number.isFinite(raw)
@@ -22,6 +44,14 @@ export function aircraftBracketAlphaFloor(outsideOpacity) {
   return AIRCRAFT_BRACKET_ALPHA_FLOOR + (1 - AIRCRAFT_BRACKET_ALPHA_FLOOR) * progress;
 }
 
+/**
+ * Resolve the paint alpha for a detection bracket without altering admission.
+ * @param {string} type - Detection object type; only AIR is floored.
+ * @param {number} keyholeAlpha - Radial keyhole alpha for this contact.
+ * @param {number} [outsideOpacity] - Live OUTSIDE slider value. Omitted means
+ *   the default, so a caller that does not know it reproduces the shipped look.
+ * @returns {number} Paint alpha, 0-1.
+ */
 export function detectionBracketAlpha(type, keyholeAlpha, outsideOpacity = AIRCRAFT_BRACKET_FLOOR_ANCHOR) {
   const alpha = Math.max(0, Math.min(1, Number(keyholeAlpha) || 0));
   if (String(type || '').toUpperCase() !== 'AIR' || alpha <= 0) return alpha;
@@ -43,6 +73,7 @@ export const VIEW_SCALE_BUDGETS = Object.freeze({
   metro: Object.freeze({ 0: 6, 25: 14, 50: 28, 75: 41, 100: 55 }),
   regional: Object.freeze({ 0: 4, 25: 10, 50: 20, 75: 30, 100: 40 }),
 
+  // global row intentionally has a larger ceiling than the regional row.
   global: Object.freeze({ 0: 6, 25: 14, 50: 28, 75: 42, 100: 56 }),
 });
 

@@ -1,7 +1,20 @@
 
 
+/** @type {Map<string, (pickedId: string) => boolean>} layerId -> ownership predicate */
 const _owners = new Map();
 
+/**
+ * Resolves a scene.pick() result to a String pick id for the ownership scan.
+ *
+ * Layers use heterogeneous pick ids: flights/military/bikeshare/CCTV use
+ * strings, satellites use numeric NORAD catalog ids, live AIS vessels attach
+ * the vessel record OBJECT (identity = its `mmsi`), and entity picks surface
+ * the Cesium Entity (identity = its string `id`). Everything is coerced to a
+ * String so predicates match against one canonical form.
+ *
+ * @param {object|null|undefined} picked - Result of `scene.pick()`.
+ * @returns {string|null} Canonical pick id, or null when the pick carries none.
+ */
 export function resolvePickId(picked) {
   if (!picked) return null;
   const unwrap = (id) => {
@@ -19,15 +32,33 @@ export function resolvePickId(picked) {
   return (typeof id === 'string' || typeof id === 'number') ? String(id) : null;
 }
 
+/**
+ * Registers a pick-ownership predicate for a layer.
+ * @param {string} layerId - Owning layer id (e.g. 'flights').
+ * @param {(pickedId: string) => boolean} predicate - Returns true when the
+ *   picked primitive/entity id belongs to this layer.
+ * @returns {void}
+ */
 export function registerPickOwner(layerId, predicate) {
   if (!layerId || typeof predicate !== 'function') return;
   _owners.set(layerId, predicate);
 }
 
+/**
+ * Removes a layer's ownership predicate (call on disable/destroy).
+ * @param {string} layerId - Owning layer id.
+ * @returns {void}
+ */
 export function unregisterPickOwner(layerId) {
   _owners.delete(layerId);
 }
 
+/**
+ * True when some OTHER registered layer owns the picked id.
+ * @param {string} layerId - The asking layer's id (excluded from the scan).
+ * @param {string} pickedId - Picked primitive/entity id.
+ * @returns {boolean}
+ */
 export function isOwnedByOtherLayer(layerId, pickedId) {
   if (!pickedId) return false;
   for (const [ownerId, predicate] of _owners) {

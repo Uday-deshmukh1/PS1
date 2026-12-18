@@ -12,6 +12,11 @@ const ROAD_SAMPLES = 7;
 
 const MIN_MATCHED_SAMPLES = 2;
 
+/**
+ * Median of a numeric array (even count averages the two middles).
+ * @param {number[]} values
+ * @returns {number|null} Median, or null for an empty array.
+ */
 export function median(values) {
   if (!Array.isArray(values) || values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
@@ -23,6 +28,12 @@ function bearingDeg(dx, dy) {
   return (Math.atan2(dx, dy) * 180) / Math.PI;
 }
 
+/**
+ * Bearing disagreement folded mod 180° — a flow line drawn in the opposite
+ * direction of travel still describes the same two-way road.
+ * @param {number} a - Bearing (degrees). @param {number} b - Bearing (degrees).
+ * @returns {number} min(|Δ|, 180 − |Δ|) in [0, 90].
+ */
 function bearingDiffDeg(a, b) {
   let d = Math.abs(a - b) % 360;
   if (d > 180) d = 360 - d;
@@ -40,6 +51,23 @@ function pointSegDist2(px, py, ax, ay, bx, by) {
   return (px - qx) * (px - qx) + (py - qy) * (py - qy);
 }
 
+/**
+ * Match flow segments onto roads.
+ *
+ * @param {Array<{coords:number[][], type:string}>} roads
+ *   Parsed Overpass road objects ([[lon,lat],…] polylines).
+ * @param {Array<{coords:number[][], trafficLevel:number, roadType:string, closure:boolean}>} flowSegments
+ *   Decoded flow polylines from `flowTiles.js`.
+ * @returns {{
+ *   matches: Array<{level:number, closure:boolean}|null>,
+ *   matchedCount: number,
+ *   candidateCount: number,
+ * }}
+ *   `matches` is PARALLEL to `roads` (index i describes roads[i]; null = no
+ *   flow data for that road, render it exactly as today). `candidateCount` is
+ *   the number of roads with at least one flow segment inside the 35 m search
+ *   radius regardless of bearing — the denominator for coverage stats.
+ */
 export function matchFlowToRoads(roads, flowSegments) {
   const roadCount = Array.isArray(roads) ? roads.length : 0;
   const matches = new Array(roadCount).fill(null);
@@ -55,6 +83,7 @@ export function matchFlowToRoads(roads, flowSegments) {
   const projX = (lon) => (lon - refLon) * mPerDegLon;
   const projY = (lat) => (lat - refLat) * M_PER_DEG_LAT;
 
+  /** @type {Map<string, Array<{ax:number,ay:number,bx:number,by:number,bearing:number,level:number,closure:boolean}>>} */
   const grid = new Map();
   const cellOf = (x, y) => `${Math.floor(x / CELL_SIZE_M)},${Math.floor(y / CELL_SIZE_M)}`;
 

@@ -498,6 +498,10 @@ export class GevRealtimeController {
     }
   }
 
+  /**
+   * Registers hold-Space push-to-talk without hijacking typing or modified shortcuts.
+   * @returns {void}
+   */
   bindPushToTalkShortcut() {
     if (this.shortcutKeyDownHandler) return;
     this.shortcutKeyDownHandler = (event) => {
@@ -546,6 +550,10 @@ export class GevRealtimeController {
     document.addEventListener('visibilitychange', this.shortcutVisibilityHandler);
   }
 
+  /**
+   * Mutes a keyboard-started microphone while leaving WebRTC alive for the reply.
+   * @returns {void}
+   */
   releasePushToTalkKey() {
     if (!this.pushToTalkKeyHeld) return;
     this.pushToTalkKeyHeld = false;
@@ -556,6 +564,11 @@ export class GevRealtimeController {
     else this.updateVoiceButtonLabel();
   }
 
+  /**
+   * Enables or mutes only the outbound microphone tracks.
+   * @param {boolean} enabled
+   * @returns {void}
+   */
   setMicrophoneEnabled(enabled) {
     if (this.ui?.root) this.ui.root.dataset.microphone = enabled ? 'active' : 'muted';
     this.stream?.getAudioTracks?.().forEach((track) => {
@@ -563,6 +576,11 @@ export class GevRealtimeController {
     });
   }
 
+  /**
+   * Drives the dock waveform from live microphone energy while voice is active.
+   * @param {MediaStream} stream
+   * @returns {void}
+   */
   startVoiceVisualizer(stream) {
     this.stopVoiceVisualizer();
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -617,6 +635,13 @@ export class GevRealtimeController {
     }
   }
 
+  /**
+   * Adds the incoming assistant audio stream to the existing Web Audio meter.
+   * The audio element remains responsible for playback; this branch only reads
+   * its frequency energy for the visualizer.
+   * @param {MediaStream} stream
+   * @returns {void}
+   */
   startAssistantVoiceVisualizer(stream) {
     const context = this.visualizerAudioContext;
     if (!context || !stream) return;
@@ -638,6 +663,10 @@ export class GevRealtimeController {
     }
   }
 
+  /**
+   * Releases the microphone meter and restores its five-pixel baseline.
+   * @returns {void}
+   */
   stopVoiceVisualizer() {
     if (this.visualizerFrame) cancelAnimationFrame(this.visualizerFrame);
     this.visualizerFrame = null;
@@ -811,6 +840,21 @@ export class GevRealtimeController {
     this.requestUserTextResponse();
   }
 
+  /**
+   * Draw a hard boundary at a typed command: everything the previous response
+   * still had in flight is now stale.
+   *
+   * `cancelRadioHandoff({abortTools:true})` aborts tools already RUNNING, but
+   * a function call belonging to the old response can still arrive afterwards
+   * and would be dispatched — a stale `fly_to_location` mutating the map after
+   * the operator typed "stop". Marking the response superseded refuses those
+   * on arrival.
+   *
+   * The old response's queued follow-up confirmation is dropped for the same
+   * reason: the deferred typed turn is the single answer now, and a leftover
+   * follow-up would create a second, out-of-order one.
+   * @returns {void}
+   */
   supersedeActiveResponseForUserTurn() {
     if (this.activeResponseId) {
       this.supersededResponseIds.add(this.activeResponseId);
@@ -822,10 +866,28 @@ export class GevRealtimeController {
     this.pendingResponseInstructions = null;
   }
 
+  /**
+   * Whether a function call belongs to a response a newer user turn replaced.
+   * @param {string|null} responseId Response the call was emitted under.
+   * @returns {boolean} True when the call must not be dispatched.
+   */
   isSupersededResponse(responseId) {
     return Boolean(responseId) && this.supersededResponseIds.has(responseId);
   }
 
+  /**
+   * Ask for an answer to a typed command without colliding with a response
+   * already in flight.
+   *
+   * The Realtime API rejects a second concurrent `response.create`
+   * (`conversation_already_has_active_response`) and the rejected turn is
+   * simply lost, so the typed command would sit in the conversation with no
+   * answer. Every other client trigger goes through `queueResponseCreate`;
+   * this was the one path that fired straight out. Deferred rather than
+   * dropped: the operator's own command still gets answered, once, when the
+   * active response finishes.
+   * @returns {void}
+   */
   requestUserTextResponse() {
     if (this.responseActive || this.responseCreatePending) {
       this.pendingUserTextResponse = true;
@@ -1247,6 +1309,10 @@ export class GevRealtimeController {
     }
   }
 
+  /**
+   * Keeps the microphone caption in sync with click and hold-to-talk modes.
+   * @returns {void}
+   */
   updateVoiceButtonLabel() {
     if (!this.ui.buttonLabel) return;
     this.ui.buttonLabel.textContent = 'MIC';
@@ -1906,6 +1972,13 @@ export function estimateDataUrlBytes(dataUrl) {
   return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
 }
 
+/**
+ * Ensure the canvas holds a CURRENT frame before capture.
+ * @returns {Promise<boolean>} true only when a fresh frame was presented —
+ *   false while hidden (render loop suspended; a capture would be stale) or
+ *   when the bounded wait timed out. Callers must not label a non-fresh
+ *   canvas as current. (perf wave 2)
+ */
 export async function renderFreshCesiumFrame(viewer) {
   const scene = viewer?.scene;
   if (!scene) return false;
@@ -2072,10 +2145,20 @@ function storeErrors(errors) {
   }
 }
 
+/**
+ * Returns whether a keyboard event represents the hold-Space voice shortcut.
+ * @param {KeyboardEvent|object|null} event
+ * @returns {boolean}
+ */
 export function isPushToTalkKey(event) {
   return event?.code === 'Space' || event?.key === ' ';
 }
 
+/**
+ * Protects text entry and modified shortcuts from the global push-to-talk key.
+ * @param {KeyboardEvent|object|null} event
+ * @returns {boolean}
+ */
 export function shouldHandlePushToTalkKeyDown(event) {
   if (!isPushToTalkKey(event) || event.defaultPrevented) return false;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
@@ -2085,26 +2168,57 @@ export function shouldHandlePushToTalkKeyDown(event) {
   return !editingControl;
 }
 
+/**
+ * Avoids a click/Space race that could stop an active voice session mid-turn.
+ * @param {boolean} spaceKeyHeld
+ * @returns {boolean}
+ */
 export function shouldIgnoreVoiceButtonClick(spaceKeyHeld) {
   return Boolean(spaceKeyHeld);
 }
 
+/**
+ * Selects input or output frequency data for the active voice speaker.
+ * @param {'idle'|'user'|'ai'} speaker
+ * @param {{analyser: AnalyserNode|null, data: Uint8Array|null}} input
+ * @param {{analyser: AnalyserNode|null, data: Uint8Array|null}} output
+ * @returns {{analyser: AnalyserNode, data: Uint8Array}|null}
+ */
 export function selectVoiceVisualizerSignal(speaker, input, output) {
   const signal = speaker === 'ai' ? output : input;
   return signal?.analyser && signal?.data ? signal : null;
 }
 
+/**
+ * Keeps analysing buffered assistant audio after the response-done control event.
+ * @param {'idle'|'user'|'ai'} currentSpeaker
+ * @param {'idle'|'user'|'ai'} nextSpeaker
+ * @param {boolean} keepCurrent
+ * @returns {'idle'|'user'|'ai'}
+ */
 export function resolveVoiceVisualizerSpeaker(currentSpeaker, nextSpeaker, keepCurrent = false) {
   if (keepCurrent && currentSpeaker === 'ai') return 'ai';
   return nextSpeaker === 'user' || nextSpeaker === 'ai' ? nextSpeaker : 'idle';
 }
 
+/**
+ * Resolves the in-app help tray copy for the current push-to-talk state.
+ * @param {boolean} pushToTalkMode
+ * @param {boolean} pushToTalkKeyHeld
+ * @returns {string}
+ */
 export function resolveVoiceControlHint(pushToTalkMode, pushToTalkKeyHeld) {
   return pushToTalkMode && pushToTalkKeyHeld
     ? 'Release Space to send'
     : 'Hold Space to speak · click mic to toggle voice';
 }
 
+/**
+ * Removes low-level room noise before it can animate the voice meter.
+ * @param {number} level - Normalized frequency energy (0–1).
+ * @param {number} threshold - Noise-floor cutoff (0–1).
+ * @returns {number} Re-normalized audible level (0–1).
+ */
 export function gateVoiceVisualizerLevel(level, threshold) {
   const cleanLevel = Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0;
   const cleanThreshold = Number.isFinite(threshold) ? Math.min(0.95, Math.max(0, threshold)) : 0;
@@ -2112,6 +2226,11 @@ export function gateVoiceVisualizerLevel(level, threshold) {
   return (cleanLevel - cleanThreshold) / (1 - cleanThreshold);
 }
 
+/**
+ * Restores the CSS-owned standby baseline for every visualizer bar.
+ * @param {Iterable<HTMLElement>|null|undefined} bars
+ * @returns {void}
+ */
 function resetVoiceVisualizerBars(bars) {
   if (!bars) return;
   for (const bar of bars) {

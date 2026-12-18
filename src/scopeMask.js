@@ -42,6 +42,12 @@ let _painted = false;
 let _paintDirty = false;
 let _coalescingPaint = false;
 
+/**
+ * Smoothstep ramp from the globe-scale terminus to full black.
+ * Pure — unit-tested directly.
+ * @param {number} heightM - Camera height above the ellipsoid, in metres.
+ * @returns {number} Terminus alpha in [SCOPE_OUTSIDE_ALPHA, 1].
+ */
 export function scopeTerminusAlpha(heightM) {
   const h = Number(heightM);
   if (!Number.isFinite(h)) return SCOPE_OUTSIDE_ALPHA;
@@ -53,12 +59,25 @@ export function scopeTerminusAlpha(heightM) {
   return SCOPE_OUTSIDE_ALPHA + (SCOPE_TERMINUS_ALPHA_NEAR - SCOPE_OUTSIDE_ALPHA) * eased;
 }
 
+/**
+ * Snap a terminus alpha to the repaint grid. Equal quantized values mean the
+ * paint would be indistinguishable, so the repaint is skipped.
+ * @param {number} alpha
+ * @returns {number}
+ */
 export function quantizeScopeTerminusAlpha(alpha) {
   const a = Math.max(0, Math.min(1, Number(alpha) || 0));
 
   return Math.round(Math.round(a / SCOPE_TERMINUS_QUANTUM) * SCOPE_TERMINUS_QUANTUM * 1000) / 1000;
 }
 
+/**
+ * Clamp a share-link/UI terminus PERCENT into the supported band.
+ * Non-numeric input is not a value at all — it means "absent", i.e. adaptive.
+ * Pure — unit-tested directly.
+ * @param {*} value
+ * @returns {?number} 94..100, or null for adaptive.
+ */
 export function clampScopeTerminusPct(value) {
 
   const raw = typeof value === 'string' ? value.trim() : value;
@@ -68,6 +87,12 @@ export function clampScopeTerminusPct(value) {
   return Math.max(SCOPE_TERMINUS_MIN_PCT, Math.min(SCOPE_TERMINUS_MAX_PCT, Math.round(pct)));
 }
 
+/**
+ * Resolve the terminus alpha for a camera height, honoring any override, and
+ * repaint ONLY when the quantized value actually moves.
+ * @param {number} heightM - Camera height above the ellipsoid, in metres.
+ * @returns {boolean} Whether this call repainted.
+ */
 export function updateScopeTerminusForHeight(heightM) {
   const target = quantizeScopeTerminusAlpha(
     _terminusOverride == null ? scopeTerminusAlpha(heightM) : _terminusOverride,
@@ -79,6 +104,19 @@ export function updateScopeTerminusForHeight(heightM) {
   return true;
 }
 
+/**
+ * Pin the terminus alpha, or restore adaptive behavior.
+ * @param {?number} alpha - Alpha in [0,1], or null/undefined for adaptive.
+ * @returns {void}
+ */
+/**
+ * Run `fn` with paints COALESCED: any draw() it triggers only marks the canvas
+ * dirty, and exactly one paint happens at the end. The case that matters is a
+ * DPR change landing on the same tick as a terminus step — two full-viewport
+ * repaints where one will do.
+ * @param {Function} fn
+ * @returns {void}
+ */
 function withCoalescedPaint(fn) {
   if (_coalescingPaint) { fn(); return; }
   _coalescingPaint = true;
@@ -94,6 +132,7 @@ function withCoalescedPaint(fn) {
   }
 }
 
+/** @returns {number} Quantized terminus the CURRENT camera + override imply. */
 function currentTerminusTarget() {
   return quantizeScopeTerminusAlpha(
     _terminusOverride == null ? scopeTerminusAlpha(currentCameraHeightM()) : _terminusOverride,
@@ -116,10 +155,12 @@ export function setScopeTerminusOverride(alpha) {
   draw();
 }
 
+/** @returns {?number} The pinned terminus alpha, or null when adaptive. */
 export function getScopeTerminusOverride() {
   return _terminusOverride;
 }
 
+/** @returns {number} The terminus alpha currently painted. */
 export function getScopeTerminusAlpha() {
   return _terminusAlpha;
 }
@@ -132,6 +173,17 @@ export function scopeMaskDevicePixelRatio(ratio = (typeof window !== 'undefined'
   return Math.min(2, Number(ratio) || 1);
 }
 
+/**
+ * Watch for devicePixelRatio changes and redraw.
+ *
+ * The ResizeObserver only fires on CONTENT-BOX changes, so dragging the
+ * window between a 1x and a 2x monitor keeps the same CSS size while the
+ * backing store stays at the old resolution — a permanently soft/aliased
+ * scope edge until something else happens to resize. `(resolution: Ndppx)`
+ * only matches the CURRENT ratio, so the listener is re-armed after every
+ * change (the standard DPR-watch pattern).
+ * @returns {void}
+ */
 function watchDevicePixelRatio() {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
   teardownDevicePixelRatioWatch();
@@ -165,6 +217,15 @@ function teardownDevicePixelRatioWatch() {
   _dprListener = null;
 }
 
+/**
+ * Compute the gradient stops for the scope mask.
+ * Pure — unit-tested directly.
+ * @param {number} width - Viewport CSS width.
+ * @param {number} height - Viewport CSS height.
+ * @param {number} featherRatio - Edge feather as a fraction of keyhole radius.
+ * @returns {{centerX:number, centerY:number, innerR:number, outerR:number,
+ *   maxR:number}|null} Geometry, or null when the viewport is degenerate.
+ */
 export function scopeMaskGeometry(width, height, featherRatio = _featherRatio) {
   const keyhole = getKeyholeGeometry(width, height);
   if (!(keyhole.radius > 0)) return null;
@@ -230,6 +291,11 @@ function draw() {
   _painted = true;
 }
 
+/**
+ * Install the scope mask into the viewer container. Idempotent.
+ * @param {Cesium.Viewer} viewer
+ * @returns {void}
+ */
 export function installScopeMask(viewer) {
   if (_canvas || !viewer?.container) return;
   _container = viewer.container;
@@ -247,11 +313,21 @@ export function installScopeMask(viewer) {
   draw();
 }
 
+/** @returns {number} Live camera height above the ellipsoid, or +Inf if unknown. */
 function currentCameraHeightM() {
   const height = _viewer?.camera?.positionCartographic?.height;
   return Number.isFinite(height) ? height : Number.POSITIVE_INFINITY;
 }
 
+/**
+ * Sample camera height on the scene's existing frame signal, throttled, and
+ * let {@link updateScopeTerminusForHeight} decide whether a repaint is even
+ * warranted. Two cheap compares per rendered frame; under the idle governor a
+ * parked camera renders no frames at all, so this costs nothing at rest.
+ * moveEnd additionally pins the exact settled value.
+ * @param {Cesium.Viewer} viewer
+ * @returns {void}
+ */
 function watchCameraHeight(viewer) {
   const preRender = viewer?.scene?.preRender;
   if (preRender?.addEventListener) {
@@ -279,6 +355,10 @@ function teardownCameraHeightWatch() {
   _lastTerminusSampleMs = -Infinity;
 }
 
+/**
+ * @param {boolean} enabled
+ * @returns {void}
+ */
 export function setScopeMaskEnabled(enabled) {
   const next = Boolean(enabled);
   const reEnabled = next && !_enabled;
@@ -291,19 +371,29 @@ export function setScopeMaskEnabled(enabled) {
   draw();
 }
 
+/** @returns {boolean} */
 export function isScopeMaskEnabled() {
   return _enabled;
 }
 
+/**
+ * @param {number} ratio - Edge feather as a fraction of keyhole radius [0,1].
+ * @returns {void}
+ */
 export function setScopeMaskFeather(ratio) {
   _featherRatio = Math.max(0, Math.min(1, Number(ratio) || 0));
   draw();
 }
 
+/** @returns {number} */
 export function getScopeMaskFeather() {
   return _featherRatio;
 }
 
+/**
+ * Tear the mask down (canvas + observer). Reinstall with installScopeMask.
+ * @returns {void}
+ */
 export function destroyScopeMask() {
   _resizeObserver?.disconnect();
   _resizeObserver = null;

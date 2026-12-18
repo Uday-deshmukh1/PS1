@@ -18,6 +18,7 @@ const FILES = {
   docs: path.join(ROOT, 'docs', 'CURRENT-STATE.md'),
 };
 
+/** @type {Array<{defect: string, file: keyof FILES, from: string, to: string}>} */
 const MUTATIONS = [
 
   {

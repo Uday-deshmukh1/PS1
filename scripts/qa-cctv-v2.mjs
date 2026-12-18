@@ -1,4 +1,81 @@
-
+/**
+ * qa-cctv-v2.mjs — CCTV v2 subsystem proof harness
+ *
+ * Replaces qa-cctv-b9.mjs + qa-cctv-drift-b9b.mjs, which proved fixes in
+ * systems v2 deleted outright (chunked auto-cal raycast storms, periodic
+ * ground re-sync deadband/oscillation). v2 has no per-frame scene queries at
+ * all, no auto-calibration, and no periodic re-grounding — so this harness
+ * asserts the NEW invariants instead of re-proving retired ones:
+ *
+ *   1. Raycast invariant (design §9.1-amended): scene.pickFromRay fires
+ *      exactly once per camera ACTIVATION (the §9.1 obstruction probe) and
+ *      never again in steady state; shared mesh-floor sampling fires at most
+ *      once per coarse cell during the staggered geometry-load drain, and
+ *      actually COMPLETES once tiles load (>=1 real sample — the
+ *      ceiling alone would pass trivially at Δ=0 if the snap never finished),
+ *      stays flat while idle, and stays flat for non-positional pose edits.
+ *   2. Geometry contract: the 5-polyline frustum wireframe + far-cap plane
+ *      exist for the active camera, the plane's corners coincide with the
+ *      4 corner-ray endpoints, and the whole geometry is byte-stable over a
+ *      30s idle window (nothing resamples/rewrites without a reason to).
+ *   3. Calibration round-trip: a manual patch writes the v2 localStorage key
+ *      with source:'manual', rotates the geometry, flips the panel calBadge
+ *      to 'calibrated'; reset removes the entry and restores base geometry.
+ *   4. Frame-loop health: the plane's projection runtime starts on a
+ *      placeholder and reaches a "frame considered fresh" state, and the
+ *      panel <img> + the plane's underlying fetch share the same
+ *      /api/cctv/frame/<id> URL family.
+ *   5. Empty-space ownership: real canvas gestures prove ADJUST and sibling
+ *      picks preserve the active camera, while a true empty-space click
+ *      publishes exactly one null transition without moving the camera or
+ *      emitting a focus request; a repeat click is idempotent.
+ *   6. Viewshed mode (v3, 2026-07-05): coverage tri-state round-trip +
+ *      boolean compat, color-coded volume primitives exist only in
+ *      'viewshed' for the visible set, idle-stable by object identity,
+ *      raycast counters flat across cycling.
+ *   7. Calibration gizmo (v3): 8 handle entities in ADJUST mode, synthetic
+ *      E-arrow drag edits the live pose while freezing mount elevation and
+ *      issuing zero transient samples, without touching the save-gated store;
+ *      camera-controller inputs restore and parts hide on mode off.
+ *
+ * SwiftShader caveat (proven in Task 3): under headless software GL, plane
+ * image materials do not visually FILL — screenshotting for a pixel-based
+ * pass/fail is not viable here. All four assertion groups therefore check
+ * entity/counter/localStorage/network STATE (GL-independent), never rendered
+ * pixels. Screenshots are still captured for human visual review but do not
+ * gate the exit code.
+ *
+ * No `cesium` package import for in-page math: the app does not expose a
+ * `window.Cesium` global, so every in-page evaluate() either (a) reads plain
+ * numbers off live Cesium objects (Cartesian3 -> {x,y,z}, Quaternion ->
+ * {x,y,z,w}) and does its own vector/quaternion math in plain JS, or
+ * (b) borrows static methods off the *constructor* of a live instance, which
+ * works because Cesium classes' statics live on the constructor, not a
+ * namespace object. Separately, this harness DOES import
+ * `computeFrustumGeometry` directly from `src/data/cctv.js` (a pure,
+ * side-effect-free export with no Cesium/scene dependency) to use as a
+ * Node-side ground-truth oracle — see the "safe pose" search below.
+ *
+ * Ground-clamp caveat (discovered writing this harness, see task report):
+ * Austin's fabricated pose priors (pitch -18/-24°, FOV 44/56°, range 145/210m,
+ * mount 8/10m — vite.config.js's two "personalities") routinely put the far
+ * cap's bottom edge below ground truth. `computeFrustumGeometry` clamps each
+ * WIREFRAME corner independently to `groundAlt + FRUSTUM_GROUND_CLEARANCE_M`,
+ * but the PLANE entity (`createProjectionRuntime`/`updatePlanePlacement`) is
+ * always an undistorted rectangle (fixed halfW/halfH, unclamped tilt) sitting
+ * at the (possibly-clamped) capCenter. When the pose clamps asymmetrically,
+ * the plane and the wireframe corners genuinely do NOT coincide — this is a
+ * real property of the shipped geometry, not a harness bug. To test the
+ * intended "coincide" contract deterministically (independent of which
+ * camera activates), this harness first applies a temporary calibration
+ * patch (large upward pitch offset + shrunk FOV + minimum range) computed
+ * via a Node-side search against the SAME `computeFrustumGeometry` oracle,
+ * chosen to clear the ground clamp with margin, then resets it afterward.
+ *
+ * Run:  node scripts/qa-cctv-v2.mjs --url http://localhost:4173
+ *
+ * Exit 0 = all asserts passed. Non-zero = a hard failure.
+ */
 
 import puppeteer from 'puppeteer';
 import fs from 'node:fs';
@@ -151,6 +228,18 @@ const BEARING_SHIFT_SRC = `
   }
 `;
 
+/**
+ * Waits for the scene's 3D tileset to report tilesLoaded===true. Cesium
+ * flips tilesLoaded back to false whenever a view/pose change causes new
+ * tiles to be requested (observed directly while writing this harness: it
+ * can go false again even after an earlier wait already saw it true) — so
+ * every call site that depends on a REAL ground sample landing (not the
+ * B9c guard's pure recompute from the cached real ground) must wait fresh
+ * immediately before the action, not rely on an earlier wait.
+ * @param {import('puppeteer').Page} page
+ * @param {number} [timeoutMs=15000]
+ * @returns {Promise<boolean>} True if tilesLoaded was observed within the timeout.
+ */
 function waitForTilesLoaded(page, timeoutMs = 15000) {
   return page.waitForFunction(
     () => {
@@ -168,6 +257,20 @@ function waitForTilesLoaded(page, timeoutMs = 15000) {
   ).then(() => true).catch(() => false);
 }
 
+/**
+ * Searches for a calibration patch (pitchDeg/fovDeg/rangeScale offsets) that
+ * clears the ground clamp for a given base pose, using the SAME
+ * computeFrustumGeometry the app renders with as the oracle. Pushes pitch to
+ * its allowed maximum, shrinks range to its allowed minimum, then shrinks FOV
+ * in 2-degree steps until every corner sits comfortably above
+ * `groundAltM + FRUSTUM_GROUND_CLEARANCE_M` (3m safety margin beyond the
+ * clamp floor). Returns null if no patch in the legal offset ranges clears it
+ * (shouldn't happen for the catalog's fabricated poses, but the caller must
+ * treat that as INCONCLUSIVE, not a hard failure).
+ * @param {Object} basePose - { pitchDeg, fovDeg, rangeM, mountHeightM }.
+ * @param {number} groundAltM - Ground altitude at the mount.
+ * @returns {{ pitchDeg: number, fovDeg: number, rangeScale: number }|null} Calibration patch offsets.
+ */
 function findSafeCalibrationPatch(basePose, groundAltM) {
   const pitchDeg = Math.max(-70, Math.min(10, basePose.pitchDeg + 45));
   const pitchOffset = Number((pitchDeg - basePose.pitchDeg).toFixed(1));

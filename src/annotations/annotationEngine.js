@@ -58,7 +58,7 @@ export function createAnnotationEngine({
   outlineRetryDelaysMs = OUTLINE_RETRY_DELAYS_MS,
   resolveTarget = resolveAnnotationTarget,
 }) {
-
+  /** @type {Map<string, object>} live annotations keyed by id */
   const annotations = new Map();
   let tickHandle = null;
   let assistFlightUntil = 0;
@@ -104,6 +104,17 @@ export function createAnnotationEngine({
     else releaseContinuousRender('annotations');
   }
 
+  /**
+   * Undo a renderer add that threw PART-WAY through. The renderers build a mark
+   * across two sub-renderers / several DOM inserts, so a throw can leave world
+   * geometry or an SVG group behind that the engine's map rollback alone cannot
+   * reach — and the next annotate of the same geometry would then stack a fresh
+   * mark over the orphan. remove() tolerates partial and absent state, so this
+   * is safe to call unconditionally; it must never mask the original failure.
+   * (review round 2)
+   * @param {object} anno
+   * @returns {void}
+   */
   function rollbackRendererState(anno) {
     try {
       renderer.remove(anno);
@@ -145,6 +156,16 @@ export function createAnnotationEngine({
     tickHandle = requestAnimationFrame(tick);
   }
 
+  /**
+   * Draw one or more annotations.
+   *
+   * @param {Array<object>} requests  Raw annotation specs from the voice tool.
+   * @param {object} [opts]
+   * @param {boolean} [opts.clearPrevious]
+   * @param {boolean} [opts.persist]  Keep until cleared (default true).
+   * @param {boolean} [opts.flyTo]    Frame the first resolved annotation.
+   * @returns {Promise<{ok, drawn, failed, ids, results}>}
+   */
   async function annotate(requests, opts = {}) {
     const list = Array.isArray(requests) ? requests : [requests];
     if (opts.clearPrevious) clear();

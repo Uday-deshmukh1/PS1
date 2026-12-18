@@ -76,6 +76,16 @@ const scratchCenterA = new Cesium.Cartographic();
 const scratchCenterB = new Cesium.Cartographic();
 const scratchWindowCoord = new Cesium.Cartesian2();
 
+/**
+ * Map one internal fire record (firmsAdapt.js shape) to a plain JSON-safe
+ * analyst record (analyst query engine seam). Pure — no Cesium types.
+ * Missing/unknown fields are null, never NaN/undefined. The id reuses the
+ * layer's FIRE-##### pick-id convention (index keys pick ids and
+ * context-store ids, so the two stay consistent).
+ * @param {Object|null|undefined} fire - Internal fire record.
+ * @returns {{id: string, lat: number|null, lon: number|null, frp: number|null,
+ *   confidence: number|null, satellite: string|null, acqTime: number|null}}
+ */
 export function mapAnalystRecord(fire) {
   const num = (v) => (Number.isFinite(v) ? v : null);
   const text = (v) => { const t = String(v ?? '').trim(); return t || null; };
@@ -139,9 +149,21 @@ export function createFirmsHeatmapLayer({
   const _pickIndexById = new Map();
 
   const _fireByCardId = new Map();
-
+  /**
+   * Occlusion-test anchors index-aligned with the billboard collection (the
+   * collection is cleared and refilled in one ordered pass per rebuild, and
+   * nothing else adds to it). Lifted where the render anchor sits at/below
+   * the ellipsoid — see {@link fireCullPosition}.
+   * @type {Array<Cesium.Cartesian3>}
+   */
   const _cullPositions = [];
-
+  /**
+   * gridDegrees -> heat-sorted full cell list. The full-grid aggregation is
+   * viewport-independent but walks every detection (~200k live), so it is
+   * computed once per grid size per data refresh; renders only clip + cap
+   * (field-test round 1: intermediate-zoom chug during LOD rebuilds).
+   * @type {Map<number, Array<Object>>}
+   */
   const _cellCacheByGrid = new Map();
 
   let _camSnapValid = false;
@@ -268,6 +290,11 @@ export function createFirmsHeatmapLayer({
       };
     },
 
+    /**
+     * Strongest currently-loaded detection (by FRP) for voice targeting
+     * ("take me to the biggest fire").
+     * @returns {{latitude: number, longitude: number, frp: number, label: string}|null}
+     */
     getStrongestFire() {
       const strongest = _firesByFrp.length ? _firesByFrp[0] : null;
       if (!strongest) return null;
@@ -279,6 +306,16 @@ export function createFirmsHeatmapLayer({
       };
     },
 
+    /**
+     * Detection-overlay seam, shaped like the other layers' detectable
+     * objects (traffic/flights). NOT yet registered in initDetection's layer
+     * list — wiring fires through the detection/label-arbiter pipeline is a
+     * deliberate post-PR#1 task; when that happens the arbiter replaces this
+     * layer's greedy declutter as the SELECTOR and the shared overlay remains
+     * the renderer. Walks the FRP-sorted index so the strongest fires come first.
+     * @param {{maxCount?: number}} [options]
+     * @returns {Array<{position: Cesium.Cartesian3, id: string, type: string}>}
+     */
     getDetectableObjects(options = {}) {
       if (!_enabled || !_firesByFrp.length) return [];
       const maxCount = Number.isFinite(options.maxCount)
@@ -296,6 +333,16 @@ export function createFirmsHeatmapLayer({
       return result;
     },
 
+    /**
+     * Snapshot the layer's in-memory fire records as plain JSON-safe
+     * objects for the analyst query engine. Walks the FRP-sorted index so
+     * truncation keeps the STRONGEST fires (200k+ detections can be live —
+     * the cap is load-bearing, not cosmetic). On-demand only (called at
+     * most once per spoken query) — zero per-frame cost, no listeners, no
+     * caching. Returns [] while the layer is disabled or empty.
+     * @param {number} [maxCount=2000] - Maximum records to return (truncation).
+     * @returns {Array<Object>} See mapAnalystRecord for the record shape.
+     */
     getAnalystRecords(maxCount = 2000) {
       if (!_enabled || !_firesByFrp.length) return [];
       const limit = Number.isFinite(maxCount) ? Math.max(1, Math.floor(maxCount)) : 2000;
@@ -385,6 +432,15 @@ export function createFirmsHeatmapLayer({
     return _fires.find((fire) => fireDetectionKey(fire) === key) || null;
   }
 
+  /**
+   * Rebuild the render for the current LOD band and viewport. Skips work
+   * when neither the (hysteresis-damped) LOD band nor the padded view
+   * rectangle changed meaningfully.
+   * @param {boolean} force - Rebuild even if LOD/view appear unchanged.
+   * @returns {boolean} True when a rebuild actually ran. Callers use this to
+   *   avoid a second horizon walk in the same tick: a rebuild already culls
+   *   its freshly-added sprites, an early-out does not.
+   */
   function renderCurrentLod(force = false) {
     if (!_dataSource || !_fires.length || !_viewer) return false;
     const lodIndex = selectLodIndex(cameraHeight());
@@ -404,6 +460,15 @@ export function createFirmsHeatmapLayer({
     return true;
   }
 
+  /**
+   * Bin all detections into grid cells, then viewport-clip BEFORE the
+   * top-N cap so fires in view never lose their slot to higher-scoring
+   * cells on other continents. `bounds === null` (sky/horizon or
+   * near-global view) falls back to the global top-N behavior.
+   * @param {Object} lod - Active LOD descriptor.
+   * @param {?Object} bounds - Padded view bounds in degrees, or null.
+   * @returns {Array<Object>} Cells sorted by heat score, capped.
+   */
   function aggregateFires(lod, bounds) {
     const gridDegrees = lod.gridDegrees;
 
@@ -447,6 +512,15 @@ export function createFirmsHeatmapLayer({
     return clipped;
   }
 
+  /**
+   * Render aggregated heat cells (global/regional bands) as ground-clamped
+   * rectangles. Cell labels do NOT live on the entities anymore — they go
+   * through the same unclamped, screen-space-decluttered label pipeline as
+   * detections (see {@link rebuildAmbientLabels}).
+   * @param {Array<Object>} cells - Aggregated cells, heat-sorted descending.
+   * @param {Object} lod - Active LOD descriptor.
+   * @param {?Object} bounds - Padded view bounds in degrees, or null.
+   */
   function renderCells(cells, lod, bounds) {
     ensureDetectionCollections();
     _dataSource.entities.removeAll();
@@ -501,6 +575,20 @@ export function createFirmsHeatmapLayer({
     refreshContextRegistrations(topFiresWithinBounds(bounds));
   }
 
+  /**
+   * Render individual detections (local/close bands) as pre-baked
+   * radial-glow sprite billboards sized by FRP, capped per viewport by
+   * highest FRP, depth test disabled. The 3D Tiles mesh is never sampled
+   * per point; instead, the CLOSE band (where terrain parallax is actually
+   * visible) batch-warms the shared cached DEM floor for its rendered
+   * subset and re-renders once floors land, so anchors sit on the terrain
+   * (firePosition). The local band keeps cold anchors at height 0 — at
+   * ≥750 km camera height the divergence is invisible and warming a
+   * continent-wide viewport would waste the DEM proxy.
+   * Labels are not built here; candidates feed {@link rebuildAmbientLabels}.
+   * @param {Object} lod - Active LOD descriptor.
+   * @param {?Object} bounds - Padded view bounds in degrees, or null.
+   */
   function renderDetections(lod, bounds) {
     ensureDetectionCollections();
     _dataSource.entities.removeAll();
@@ -566,7 +654,7 @@ export function createFirmsHeatmapLayer({
     const scene = _viewer.scene;
     const now = Date.now();
     const entries = [];
-
+    /** @type {Array<{x: number, y: number}>} Screen positions of accepted labels. */
     const accepted = [];
 
     const occluder = fireHorizonOccluder();
@@ -597,6 +685,7 @@ export function createFirmsHeatmapLayer({
     for (const candidate of _labelCandidates) {
       if (ambientCount >= MAX_AMBIENT_LABELS) break;
       if (candidate.fire && candidate.fire === _selectedFire) continue;
+      // Spend the bounded cohort only on the visible hemisphere. At global
 
       if (beyondHorizon(candidate.cullPosition || candidate.position)) continue;
       const screen = Cesium.SceneTransforms.worldToWindowCoordinates(
@@ -685,6 +774,13 @@ export function createFirmsHeatmapLayer({
     });
   }
 
+  /**
+   * Resolve a scene pick to one of this layer's fire records, or null.
+   * BillboardCollection picks surface our id either on picked.primitive.id
+   * or directly on picked.id depending on the CesiumJS pick path.
+   * @param {*} picked - Result of scene.pick().
+   * @returns {?Object} Fire record.
+   */
   function pickedFire(picked) {
     if (!picked) return null;
     const primitiveId = picked.primitive?.id;
@@ -697,6 +793,11 @@ export function createFirmsHeatmapLayer({
     return null;
   }
 
+  /**
+   * Select a fire: show its detail label and mark it selected in the shared
+   * context store so voice "what's selected" resolves to it.
+   * @param {Object} fire - Detection record.
+   */
   function selectFire(fire) {
     _selectedFire = fire;
     try {
@@ -734,6 +835,12 @@ export function createFirmsHeatmapLayer({
     }
   }
 
+  /**
+   * Register the top detections of the current render set in the shared
+   * context store (voice "what's burning here") and drop stale entries
+   * from the previous rebuild.
+   * @param {Array<Object>} fires - FRP-ranked detections to register.
+   */
   function refreshContextRegistrations(fires) {
     let store = null;
     try {
@@ -757,6 +864,12 @@ export function createFirmsHeatmapLayer({
     _contextIds = nextIds;
   }
 
+  /**
+   * Register one fire in the shared context store (idempotent) and return
+   * its record id.
+   * @param {Object} fire - Detection record.
+   * @returns {string} Context record id.
+   */
   function registerFireContext(fire) {
     const recordId = fireDetectionKey(fire);
     if (!fire.contextEntity) {
@@ -796,6 +909,13 @@ export function createFirmsHeatmapLayer({
     _contextIds = new Set();
   }
 
+  /**
+   * Top-FRP detections within the given bounds (or globally when bounds is
+   * null). Walks the pre-sorted FRP index so it stays a single cheap pass.
+   * @param {?Object} bounds - Padded view bounds in degrees, or null.
+   * @param {number} limit - Max detections returned.
+   * @returns {Array<Object>}
+   */
   function topFiresWithinBounds(bounds, limit = CONTEXT_TOP_N) {
     if (!bounds) return _firesByFrp.slice(0, limit);
     const top = [];
@@ -832,6 +952,14 @@ export function createFirmsHeatmapLayer({
     overlayHost.setVisible(FIRMS_OVERLAY_SOURCE_ID, false);
   }
 
+  /**
+   * Shared horizon occluder positioned at the current camera, or null when
+   * there is no usable camera yet (init order / headless stubs).
+   * `viewer.camera` and `viewer.scene.camera` are the SAME object in Cesium;
+   * both are probed so a partial stub (either shape) still gets a real
+   * occluder rather than silently degrading to "nothing is ever occluded".
+   * @returns {?Cesium.EllipsoidalOccluder}
+   */
   function fireHorizonOccluder() {
     const camera = _viewer?.camera?.positionWC ? _viewer.camera : _viewer?.scene?.camera;
     if (!camera?.positionWC) return null;
@@ -847,11 +975,19 @@ export function createFirmsHeatmapLayer({
     return _viewer?.camera?.positionCartographic?.height ?? Number.POSITIVE_INFINITY;
   }
 
+  /** Raw LOD index for a camera height (0 = global ... 3 = close). */
   function rawLodIndex(height) {
     const index = LOD_LEVELS.findIndex((level) => height >= level.minHeight);
     return index === -1 ? LOD_LEVELS.length - 1 : index;
   }
 
+  /**
+   * LOD selection with ±10% hysteresis around band floors: a band switch
+   * only happens once the camera clears the boundary by the margin, so a
+   * slow zoom oscillating on an edge cannot trigger a rebuild every check.
+   * @param {number} height - Camera height in meters.
+   * @returns {number} LOD index to render.
+   */
   function selectLodIndex(height) {
     const raw = rawLodIndex(height);
     if (_currentLodIndex < 0 || raw === _currentLodIndex) return raw;
@@ -875,9 +1011,16 @@ export function createFirmsHeatmapLayer({
     }
   }
 
+  /**
+   * True when the camera view rectangle drifted far enough from the last
+   * rendered one that the padding is at risk of being consumed (pan) or
+   * the footprint changed notably (zoom within a band).
+   * @param {?Cesium.Rectangle} viewRect - Current view rectangle.
+   * @returns {boolean}
+   */
   function viewChangedEnough(viewRect) {
     if (!viewRect) return false;
-    if (!_lastViewRect) return true;
+    if (!_lastViewRect) return true; // previous render was global fallback
     const lastWidth = Cesium.Rectangle.computeWidth(_lastViewRect);
     const lastHeight = Cesium.Rectangle.computeHeight(_lastViewRect);
     const width = Cesium.Rectangle.computeWidth(viewRect);
@@ -935,6 +1078,13 @@ export function createFirmsHeatmapLayer({
   }
 }
 
+/**
+ * Expand a view rectangle by VIEW_PADDING per side and convert to degree
+ * bounds with an explicit anti-meridian wrap flag. Returns null for
+ * near-global views where clipping would be pointless.
+ * @param {Cesium.Rectangle} rect - Camera view rectangle (radians).
+ * @returns {?{west: number, south: number, east: number, north: number, wraps: boolean}}
+ */
 function paddedDegreeBounds(rect) {
   const width = Cesium.Rectangle.computeWidth(rect);
   const height = Cesium.Rectangle.computeHeight(rect);
@@ -988,6 +1138,12 @@ function heatColor(value, alpha) {
   return Cesium.Color.YELLOW.withAlpha(alpha);
 }
 
+/**
+ * Pick a sprite color stop from FRP + confidence, reusing the same
+ * yellow → orange → red thresholds as the aggregated heat cells.
+ * @param {Object} fire - Detection record.
+ * @returns {{name: string, color: Cesium.Color}}
+ */
 function detectionColorStop(fire) {
   const heat = Math.min(1, Math.sqrt(Math.max(0, fire.frp) / 150) * 0.85 + fire.confidence * 0.15);
   if (heat > 0.72) return DETECTION_COLOR_STOPS[0];
@@ -1003,6 +1159,14 @@ function sizeBucket(coreSize) {
   return Math.max(8, Math.min(28, Math.round(coreSize / 2) * 2));
 }
 
+/**
+ * Build (and cache) a radial-glow sprite: hot near-white center fading
+ * through the stop color to a transparent edge. The glow lives in the
+ * sprite itself because global bloom defaults OFF.
+ * @param {{name: string, color: Cesium.Color}} stop - Color stop.
+ * @param {number} corePx - Bucketed core size in pixels.
+ * @returns {string} PNG data URL.
+ */
 function glowSprite(stop, corePx) {
   const key = `${stop.name}:${corePx}`;
   const cached = glowSpriteCache.get(key);
@@ -1033,6 +1197,20 @@ function glowSprite(stop, corePx) {
   return dataUrl;
 }
 
+/**
+ * Lazily-cached Cartesian3 anchor at the shared ground floor (DEM/mesh cell
+ * + lift) when the floor is warm, else ellipsoid height 0 (owner field
+ * finding 2026-07-21: height-0 anchors read as buried under high terrain at
+ * close/oblique zoom). Warm-cache read only — floors are warmed in batch by
+ * renderDetections for the close band; everything else (cell-band context
+ * registrations, detectable objects) just rides whatever is already warm.
+ * Fires are static and floor cells latch, so each detection re-allocates at
+ * most once per floor state (cold 0 → warm DEM). Rendering stays depth-test
+ * free either way (contacts are ALWAYS visible — never below the surface,
+ * slightly above is fine).
+ * @param {Object} fire - Detection record.
+ * @returns {Cesium.Cartesian3}
+ */
 function firePosition(fire) {
   const height = fireAnchorHeight(fire.lat, fire.lon);
   if (!fire.position || fire.positionHeight !== height) {
@@ -1042,6 +1220,15 @@ function firePosition(fire) {
   return fire.position;
 }
 
+/**
+ * Occlusion-test anchor for one detection. Returns the render position
+ * outright for anchors comfortably above the ellipsoid (the common case) and
+ * a lazily-cached lifted point otherwise — see CULL_LIFT_THRESHOLD_M. This
+ * NEVER feeds rendering: the datum-correct anchor from {@link firePosition}
+ * is what the sprite and the card are drawn at.
+ * @param {Object} fire - Detection record.
+ * @returns {Cesium.Cartesian3}
+ */
 export function fireCullPosition(fire) {
   const position = firePosition(fire);
   if (fire.positionHeight >= CULL_LIFT_THRESHOLD_M) return position;
@@ -1051,10 +1238,41 @@ export function fireCullPosition(fire) {
   return fire.cullPosition;
 }
 
+/**
+ * Occlusion-test anchor for an aggregated heat cell. Cell centers are built at
+ * height 0 (exactly on the ellipsoid), which the occluder treats as a limb
+ * boundary case, so they get the same lift as sub-ellipsoid fire anchors.
+ * @param {number} lon - Cell center longitude in degrees.
+ * @param {number} lat - Cell center latitude in degrees.
+ * @returns {Cesium.Cartesian3}
+ */
 function cellCullPosition(lon, lat) {
   return Cesium.Cartesian3.fromDegrees(lon, lat, CULL_LIFT_M);
 }
 
+/**
+ * Horizon-cull a billboard collection against an ellipsoid occluder.
+ *
+ * The Cesium globe is hidden in this app (Google 3D Tiles render the planet),
+ * so nothing writes far-side depth — and these sprites are additionally
+ * always-on-top (`disableDepthTestDistance: INFINITY`, so a detection is never
+ * swallowed by terrain it sits on). Without an explicit occluder pass, fires on
+ * the opposite side of the Earth shine through the planet at tilted mid-altitude
+ * views. Same pattern as the flights/CCTV layers' `EllipsoidalOccluder` passes.
+ *
+ * Pure and allocation-free: reads `billboard.position`, writes `billboard.show`
+ * only when it actually flips (assigning `show` dirties the collection's vertex
+ * buffer). Accepts any `{length, get(i)}` shape so it is unit-testable without
+ * a WebGL scene.
+ *
+ * @param {?{length: number, get: function(number): (Object|undefined)}} billboards
+ *   Billboard collection (or collection-shaped stub).
+ * @param {?{isPointVisible: function(Object): boolean}} occluder Horizon occluder.
+ * @param {?Array<Cesium.Cartesian3>} [cullPositions=null] Index-aligned lifted
+ *   occlusion-test anchors (see {@link fireCullPosition}); falls back to the
+ *   billboard's own render position wherever an entry is absent.
+ * @returns {number} Count of billboards left visible (0 when nothing to test).
+ */
 export function applyHorizonCull(billboards, occluder, cullPositions = null) {
   if (!billboards || typeof billboards.get !== 'function') return 0;
   if (typeof occluder?.isPointVisible !== 'function') return 0;
@@ -1071,6 +1289,13 @@ export function applyHorizonCull(billboards, occluder, cullPositions = null) {
   return visibleCount;
 }
 
+/**
+ * True when `screen` is at least LABEL_MIN_SEP_PX away from every accepted
+ * screen position (greedy declutter accept test).
+ * @param {Array<{x: number, y: number}>} accepted - Accepted label positions.
+ * @param {Cesium.Cartesian2} screen - Candidate window coordinates.
+ * @returns {boolean}
+ */
 function screenSeparated(accepted, screen) {
   const minSq = LABEL_MIN_SEP_PX * LABEL_MIN_SEP_PX;
   for (let i = 0; i < accepted.length; i += 1) {
@@ -1081,6 +1306,14 @@ function screenSeparated(accepted, screen) {
   return true;
 }
 
+/**
+ * Card model for a click-selected fire — the full-detail card, drawn last
+ * (on top) and never distance-faded by the overlay.
+ * Exported for unit tests.
+ * @param {Object} fire - Detection record.
+ * @param {number} nowMs - Current epoch milliseconds.
+ * @returns {Object} firmsLabels entry.
+ */
 export function buildSelectedFireCard(fire, nowMs) {
   const meta = [`${confidenceBucket(fire.confidence)} conf`];
   if (fire.acqMs > 0) {
@@ -1107,6 +1340,15 @@ export function buildSelectedFireCard(fire, nowMs) {
   };
 }
 
+/**
+ * Card model for an ambient fire detection, e.g. title "▲ 47 MW", detail
+ * "high · 14h · N20". Ages are computed against each detection's acquisition
+ * time — with the live feed everything reads under 24 h (and a stale cache
+ * reads truthfully old). Exported for unit tests.
+ * @param {{fire: Object, position: Cesium.Cartesian3}} candidate - Label candidate.
+ * @param {number} nowMs - Current epoch milliseconds.
+ * @returns {Object} firmsLabels entry.
+ */
 export function buildFireCard(candidate, nowMs) {
   const fire = candidate.fire;
   const meta = [confidenceBucket(fire.confidence)];
@@ -1130,6 +1372,14 @@ export function buildFireCard(candidate, nowMs) {
   };
 }
 
+/**
+ * Card model for an aggregated heat cell, e.g. title "14 FIRES", detail
+ * "max 210 MW · new 3h". Accent comes from the candidate (heat-normalized
+ * score is only known at renderCells time). Exported for unit tests.
+ * @param {{cell: Object, position: Cesium.Cartesian3, accent: string}} candidate
+ * @param {number} nowMs - Current epoch milliseconds.
+ * @returns {Object} firmsLabels entry.
+ */
 export function buildCellCard(candidate, nowMs) {
   const cell = candidate.cell;
   const noun = cell.count === 1 ? 'FIRE' : 'FIRES';
@@ -1151,6 +1401,14 @@ export function buildCellCard(candidate, nowMs) {
   };
 }
 
+/**
+ * Add the host-owned layout/fade/collision fields to a source-formatted FIRMS
+ * card. Selected fires share the collision domain so their protected rect
+ * excludes ambient cards, but bypass both the 18-card cohort and distance fade.
+ * @param {Object} card Source-formatted card.
+ * @param {number} fadeDistance Current LOD fade distance in metres.
+ * @returns {Object}
+ */
 export function applyFirmsOverlayPolicy(card, fadeDistance) {
   const selected = card?.selected === true;
   const rawGap = Number(card?.gapPx) || 10;
@@ -1175,6 +1433,12 @@ export function applyFirmsOverlayPolicy(card, fadeDistance) {
   };
 }
 
+/**
+ * Heat-normalized cell score → severity accent, mirroring heatColor's
+ * red/orange/yellow thresholds.
+ * @param {number} normalized - 0..1 normalized heat score.
+ * @returns {string} "r, g, b" accent string.
+ */
 function cellAccent(normalized) {
   if (normalized > 0.72) return accentForSeverity('red');
   if (normalized > 0.42) return accentForSeverity('orange');

@@ -486,6 +486,8 @@ test('every approved aircraft model has a trail anchor on its real aft-belly hul
       `${(actual[0] / max[0] * 100).toFixed(1)}% of the ${max[0].toFixed(3)} aft extreme`,
     );
 
+    //    the global minimum on purpose — the global lowest vertex is a wingtip
+
     const profile = centrelineProfile(verts, tris);
     const lowestAtOrAft = profile
       .filter((p) => p[0] >= actual[0] - 1e-3)

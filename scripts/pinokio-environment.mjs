@@ -80,6 +80,7 @@ export function ensurePinokioSharingBoundary(filepath = DEFAULT_ENVIRONMENT_FILE
     throw new Error('Pinokio ENVIRONMENT could not be parsed.');
   }
 
+  // that its later global/app merge cannot diverge from the checked state.
   const sharingLine = new RegExp(
     `^[\\t ]*(?:${PINOKIO_SHARING_FIELDS.join('|')})[\\t ]*=.*(?:\\r?\\n|$)`,
     'gm',
@@ -114,6 +115,11 @@ export function readPinokioEnvironment(filepath = DEFAULT_ENVIRONMENT_FILE) {
   }
 }
 
+/**
+ * Make the app-scoped Pinokio file authoritative over Pinokio-global values.
+ * Pinokio removes blank entries before merging environments, so each child
+ * must restore the raw app value before diagnosis or Vite configuration.
+ */
 export function applyPinokioEnvironment({
   environment = process.env,
   filepath = DEFAULT_ENVIRONMENT_FILE,
@@ -123,6 +129,8 @@ export function applyPinokioEnvironment({
     environment[field] = String(configured[field] ?? PINOKIO_DEFAULTS[field] ?? '');
   }
 
+  // Sharing is unsupported on Pinokio 8.0.40. Never let a global passcode
+  // enter the child even if the host's global Pinokio environment defines it.
   environment.PINOKIO_SHARE_PASSCODE = '';
   return configured;
 }

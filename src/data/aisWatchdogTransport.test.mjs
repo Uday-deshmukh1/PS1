@@ -86,6 +86,7 @@ test('ws.terminate() hard-aborts a black-holed socket and frees the connection s
 });
 
 test('the built-in WebSocket close() never completes on a black-holed socket', async () => {
+  // This is the regression that wedged the reverted watchdog: Node's global
 
   assert.equal(typeof WebSocket, 'function');
   assert.equal(

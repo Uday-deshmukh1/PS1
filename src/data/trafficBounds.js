@@ -5,6 +5,15 @@ const EARTH_RADIUS_KM = 6371;
 const toRad = (deg) => (deg * Math.PI) / 180;
 const toDeg = (rad) => (rad * 180) / Math.PI;
 
+/**
+ * Great-circle distance between two lat/lon points (haversine).
+ *
+ * @param {number} lat1 - First point latitude (degrees).
+ * @param {number} lon1 - First point longitude (degrees).
+ * @param {number} lat2 - Second point latitude (degrees).
+ * @param {number} lon2 - Second point longitude (degrees).
+ * @returns {number} Distance in kilometres.
+ */
 export function greatCircleKm(lat1, lon1, lat2, lon2) {
   const p1 = toRad(lat1);
   const p2 = toRad(lat2);
@@ -15,6 +24,12 @@ export function greatCircleKm(lat1, lon1, lat2, lon2) {
   return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(a)));
 }
 
+/**
+ * Initial bearing (radians) from point 1 toward point 2 along the great circle.
+ *
+ * @param {number} lat1 @param {number} lon1 @param {number} lat2 @param {number} lon2
+ * @returns {number} Bearing in radians (0 = north, clockwise).
+ */
 function initialBearingRad(lat1, lon1, lat2, lon2) {
   const p1 = toRad(lat1);
   const p2 = toRad(lat2);
@@ -24,6 +39,16 @@ function initialBearingRad(lat1, lon1, lat2, lon2) {
   return Math.atan2(y, x);
 }
 
+/**
+ * Destination point given a start, an initial bearing, and a distance
+ * (spherical direct geodesic).
+ *
+ * @param {number} lat - Start latitude (degrees).
+ * @param {number} lon - Start longitude (degrees).
+ * @param {number} bearingRad - Initial bearing (radians, 0 = north).
+ * @param {number} distKm - Distance to travel (km).
+ * @returns {{lat:number, lon:number}} Destination in degrees.
+ */
 function destinationPoint(lat, lon, bearingRad, distKm) {
   const delta = distKm / EARTH_RADIUS_KM;
   const p1 = toRad(lat);
@@ -40,6 +65,27 @@ function destinationPoint(lat, lon, bearingRad, distKm) {
   return { lat: toDeg(p2), lon: lonDeg };
 }
 
+/**
+ * Derive the road-fetch center from the camera's look-at ground point.
+ *
+ * Rules:
+ *  - No usable hit (pickEllipsoid returned undefined → non-finite hit coords):
+ *    fall back to the camera nadir.
+ *  - Hit within `maxPullKm` of nadir: use the hit verbatim (normal oblique view).
+ *  - Hit farther than `maxPullKm` (horizon gaze): pull it back toward nadir to
+ *    exactly `maxPullKm` along the nadir→hit great-circle bearing. Traffic only
+ *    activates below 8 km camera altitude, so a look-at point farther than
+ *    ~12 km is horizon-gazing, not something the user can see roads at.
+ *
+ * @param {Object} args
+ * @param {number} args.nadirLat - Camera nadir latitude (degrees).
+ * @param {number} args.nadirLon - Camera nadir longitude (degrees).
+ * @param {number} [args.hitLat] - pickEllipsoid ground-hit latitude (degrees), if any.
+ * @param {number} [args.hitLon] - pickEllipsoid ground-hit longitude (degrees), if any.
+ * @param {number} [args.maxPullKm=12] - Max great-circle distance from nadir.
+ * @returns {{lat:number, lon:number, source:'hit'|'nadir'|'pulled'}}
+ *   The fetch center and which rule produced it.
+ */
 export function deriveFetchCenter({ nadirLat, nadirLon, hitLat, hitLon, maxPullKm = 12 }) {
   if (!Number.isFinite(hitLat) || !Number.isFinite(hitLon)) {
     return { lat: nadirLat, lon: nadirLon, source: 'nadir' };
@@ -53,6 +99,19 @@ export function deriveFetchCenter({ nadirLat, nadirLon, hitLat, hitLon, maxPullK
   return { lat: pulled.lat, lon: pulled.lon, source: 'pulled' };
 }
 
+/**
+ * Clamp a bounding box's spans to `maxSpanDeg` and recenter it on `center`.
+ *
+ * Preserves the pre-C4 span semantics (each axis capped at 0.05° ≈ 5.5 km)
+ * but centers the box on the derived look-at point instead of the view
+ * rectangle's midpoint. Idempotent when `center` is the box's own midpoint.
+ *
+ * @param {{south:number, west:number, north:number, east:number}} bounds
+ *   Source bounds (span donor).
+ * @param {{lat:number, lon:number}} center - Fetch center (degrees).
+ * @param {number} [maxSpanDeg=0.05] - Max span per axis in degrees.
+ * @returns {{south:number, west:number, north:number, east:number}} Clamped bounds.
+ */
 export function clampBoundsAroundCenter(bounds, center, maxSpanDeg = 0.05) {
   const latSpan = Math.min(bounds.north - bounds.south, maxSpanDeg);
   const lonSpan = Math.min(bounds.east - bounds.west, maxSpanDeg);

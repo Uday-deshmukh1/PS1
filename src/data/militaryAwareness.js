@@ -50,19 +50,65 @@ const SOURCE_LABEL = {
   'military-installations': 'OpenStreetMap',
 };
 
+/**
+ * Whether focusing a Context target may take ownership of the camera.
+ * Cockpit owns the camera at 20 Hz, so non-aircraft targets remain selectable
+ * there but must not start a competing flyTo animation.
+ *
+ * @param {string} layerId Context target layer id.
+ * @param {HTMLElement|null} [body=document.body] Document body to inspect.
+ * @returns {boolean} Whether the target may start a camera flight.
+ */
 export function contextTargetFlyToAllowed(layerId, body = globalThis.document?.body) {
   const nonAircraft = layerId === 'ais-live-vessels' || layerId === 'military-installations';
   return !nonAircraft || !body?.classList?.contains('cockpit-mode');
 }
 
+/**
+ * Decide whether a source-scoped context clear belongs to the current subject.
+ * @param {{layerId?: string}|null} subject Current awareness subject.
+ * @param {{layerId?: string}|null} cleared Cleared source detail.
+ * @returns {boolean} Whether the current subject should be cleared.
+ */
 export function awarenessClearMatchesSubject(subject, cleared) {
   return Boolean(subject?.layerId && cleared?.layerId === subject.layerId);
 }
 
+/**
+ * Refresh cadence for the Contacts direction arrows and card readouts.
+ *
+ * A MOVING camera earns the snappy cadence; a parked one keeps the cheap 750 ms
+ * one. This is safe for requestRenderMode because the cadence is applied inside
+ * `scene.preRender`: a faster interval can only ever consume frames the camera
+ * movement is ALREADY forcing. A parked scene renders no frames at all, so no
+ * extra refresh happens and no timer is introduced — the render governor and
+ * the idle-leak fix both depend on parked staying quiet.
+ * @param {boolean} cameraMoving Whether the camera pose changed since the last frame.
+ * @returns {number} Minimum ms between refreshes.
+ */
 export function awarenessRefreshIntervalMs(cameraMoving) {
   return cameraMoving ? AWARENESS_MOTION_REFRESH_MS : AWARENESS_REFRESH_MS;
 }
 
+/**
+ * Decide, for one rendered frame, whether the view counts as MOVING and whether
+ * the Contacts readout may refresh.
+ *
+ * Motion is HYSTERETIC. The pose signature is quantized (~10 m / ~0.06°), so a
+ * slow drag crosses a bin only every few frames: treating a single unchanged
+ * frame as "parked" made every crossing look like a motion-end and refreshed at
+ * nearly display rate. Motion therefore ends only after the pose has been
+ * unchanged for AWARENESS_MOTION_SETTLE_MS, and the motion cadence is a HARD
+ * floor in every state — no bin-crossing pattern, and no motion-end settle, can
+ * refresh faster than AWARENESS_MOTION_REFRESH_MS.
+ *
+ * @param {object} input
+ * @param {number} input.nowMs This frame's clock.
+ * @param {number} input.lastRefreshMs When the readout last refreshed.
+ * @param {number} input.lastPoseChangeMs When the camera pose last changed bins.
+ * @param {boolean} input.wasMoving Whether the previous frame counted as moving.
+ * @returns {{moving: boolean, refresh: boolean}}
+ */
 export function awarenessRefreshDecision({ nowMs, lastRefreshMs, lastPoseChangeMs, wasMoving }) {
   const moving = nowMs - lastPoseChangeMs < AWARENESS_MOTION_SETTLE_MS;
 
@@ -73,10 +119,30 @@ export function awarenessRefreshDecision({ nowMs, lastRefreshMs, lastPoseChangeM
   return { moving, refresh };
 }
 
+/**
+ * Decide whether a source-scoped clear was an eviction rather than a deselect.
+ *
+ * Both arrive on the same events: the owning layer calls the same teardown for
+ * "the user clicked away" and "this contact aged out of the feed". Only the
+ * origin separates them, and it matters — a deliberate clear takes the Contact
+ * panel down, while an eviction must keep it up in its CONTACT LOST state, or
+ * the panel disappears out from under its own PREVIOUS/NEXT controls.
+ * @param {{reason?: string}|null} cleared Cleared source detail.
+ * @returns {boolean} Whether the subject left the feed on its own.
+ */
 export function awarenessClearIsEviction(cleared) {
   return cleared?.reason === 'evicted';
 }
 
+/**
+ * Decide whether proximity cohorts need an expensive rescan.
+ * @param {object} input Refresh evidence.
+ * @param {boolean} input.force Explicit invalidation.
+ * @param {boolean} input.hasResults Whether a prior evaluation exists.
+ * @param {number} input.movementM Subject displacement since evaluation.
+ * @param {boolean} input.sourceRevisionChanged Whether any source state changed.
+ * @returns {boolean} Whether cohorts should be evaluated again.
+ */
 export function awarenessRefreshRequired({ force, hasResults, movementM, sourceRevisionChanged }) {
   return Boolean(
     force
@@ -228,6 +294,12 @@ function isSame(subject, item, prefix, key) {
   return subject?.layerId === prefix && String(subject.id) === String(item?.[key]);
 }
 
+/**
+ * Summarize viewport-backed installations without implying radius-complete coverage.
+ * @param {Array<object>} items Loaded installation matches.
+ * @param {object} source Current source availability and staleness.
+ * @returns {object} Awareness summary with viewport-honest reasoning.
+ */
 export function summarizeInstallationViewport(items, source) {
   const summary = summarizeAwarenessCohortForNavigation(items, source);
   if (summary.count === null) return source.stats?.statusMessage
@@ -254,6 +326,24 @@ function summarizeAwarenessCohortForNavigation(items, source, {
   };
 }
 
+/**
+ * The per-layer counts the Contacts panel is showing, as one flat block.
+ *
+ * Three honest numbers were reaching the operator at once: this cohort count
+ * (the panel), `analyst_query`'s count of CURRENTLY-LOADED records, and the
+ * layer-wide loaded total in the coverage note. After the camera dives to a
+ * tracked contact the flights layer reloads by viewport, so the loaded set can
+ * hold a fraction of the cohort — 8 against the panel's 42 in the field. The
+ * numbers are all correct and the disagreement still reads as chaos.
+ *
+ * Derived from the same snapshot the panel renders (`cohort.summary.count` via
+ * `buildAwarenessContextSnapshot`), so the two cannot drift apart. A cohort
+ * whose feed cannot answer reports 'unknown' rather than a misleading zero.
+ * @param {object|null} snapshot `getContextSnapshot()` result.
+ * @returns {{centeredOn: string|null, radiusKm: number|null, aircraft: number|string,
+ *   flights: number|string, military: number|string, vessels: number|string}|null}
+ *   Panel-equivalent counts.
+ */
 export function contactsWindowFromSnapshot(snapshot) {
   if (!snapshot?.subject) return null;
   const countFor = (cohortId) => {
@@ -300,6 +390,27 @@ export function buildAwarenessContextSnapshot(results, navigation = {}, { subjec
   };
 }
 
+/**
+ * THE aircraft-proximity engine. One computation, two consumers: the Contacts
+ * panel window and the voice analyst's entity-centred "how many nearby".
+ *
+ * They used to be separate. The panel read live billboard positions through
+ * `getNearby` with a 20 000 cap; the analyst re-derived its own answer from
+ * last-fix coordinates over a 2 000-record slice. Same question, same centre,
+ * two numbers — and in the owner's trial the spoken answer (15) and the panel
+ * (111) disagreed badly enough that the model narrated the difference away.
+ * Routing both through here makes them the same number BY CONSTRUCTION, so
+ * they cannot drift again.
+ *
+ * The subject is excluded from its own window, which is why the panel reads
+ * "contacts around X" rather than "including X".
+ * @param {Cesium.Cartesian3} position Window centre.
+ * @param {object} [options]
+ * @param {number} [options.radiusM=AWARENESS_RADIUS_M] Window radius.
+ * @param {object|null} [options.subject=null] Contact at the centre, excluded.
+ * @returns {{flights: Array, military: Array, aircraft: number}|null} Cohorts
+ *   plus the combined aircraft count, or null without a position.
+ */
 export function collectAircraftProximityWindow(position, {
   radiusM = AWARENESS_RADIUS_M,
   subject = null,
@@ -414,6 +525,7 @@ function resetNavigationVisitedCycle() {
   if (currentKey) state.navigationVisited.add(currentKey);
 }
 
+/** @returns {{historyKeys: string[], navigationVisitedKeys: string[], historyLength: number, navigationIndex: number, suppressedHistoryKey: string|null, pendingSelectionKey: string|null}} */
 export function _getAwarenessNavigationStateForTest() {
   return {
     historyKeys: state.navigationHistory.map(subjectKey),
@@ -507,6 +619,13 @@ function selectNavigationTargets(sourceCohorts, subject, visitedKeys, {
   return targets;
 }
 
+/**
+ * Resolve the source-owned aircraft that currently owns Cesium tracking.
+ * Both flight layers may briefly retain local state during a cross-layer
+ * handoff, so the viewer's normalized tracked identity is the tie-breaker.
+ * @returns {{layerId: string, id: string, label: string, position: Cesium.Cartesian3}|null}
+ *   Detached awareness subject, or null when no flight owns the follow camera.
+ */
 function currentTrackedFlightSubject() {
   const trackedKey = normalizeContextId(state.viewer?.trackedEntity?.gevTrackedId);
   if (!trackedKey) return null;
@@ -609,6 +728,13 @@ function subjectCohortFeedUnknown() {
     && cohort.summary.count === null;
 }
 
+/**
+ * Resolves NEXT availability from the same three branches used by navigation.
+ * Forward history remains usable while a feed is unavailable; discovering a
+ * new nearby or expanded target requires a known subject cohort.
+ * @param {Object} availability Navigation branch availability.
+ * @returns {boolean} Whether NEXT has a path that can run.
+ */
 export function canNavigateAwarenessNext({
   hasForwardHistory = false,
   hasExpandedFlightTarget = false,
@@ -646,6 +772,23 @@ function canNavigateNext({
   });
 }
 
+/**
+ * Walk navigation history for the next entry that can still be focused.
+ *
+ * A history entry only holds a SNAPSHOT of a contact; the live contact behind
+ * it can be evicted from its layer at any time (the cull that drives
+ * CONTACT LOST). Focusing an evicted entry fails, so stepping over it is the
+ * only way PREVIOUS/NEXT survives a lost subject — stopping at the first dead
+ * entry strands the operator there for the rest of the session, because the
+ * index never advances past it.
+ *
+ * `state.navigationIndex` moves only on a successful focus: a caller that
+ * falls through to the live cohort must still splice forward history from the
+ * position the operator actually occupies.
+ * @param {number} direction Walk direction (negative = previous).
+ * @param {{targetLayer: string|null, aircraftClass: string|null}} filters Navigation filters.
+ * @returns {boolean} Whether a history entry was focused.
+ */
 function focusCompatibleHistory(direction, {
   targetLayer,
   aircraftClass,
@@ -1044,6 +1187,15 @@ function selectSubject(subject) {
   refreshSelectedSubject(true);
 }
 
+/**
+ * Resolve the currently displayed position for a selected live subject. Flight
+ * tracking owns the motion callback, so awareness consumes its cached display
+ * position instead of creating a second tracker or extrapolation path.
+ * @param {{layerId: string, id: string, position: Cesium.Cartesian3}} subject Current subject.
+ * @param {object} [options] Position materialization controls.
+ * @param {boolean} [options.allowCollectionMaterialization=true] Whether a layer-wide fallback may run.
+ * @returns {Cesium.Cartesian3|null} A cloned live position when one is available.
+ */
 function resolveSubjectPosition(subject, { allowCollectionMaterialization = true } = {}) {
   if (!subject?.position) return null;
   if (subject.layerId === 'flights' || subject.layerId === 'military') {
@@ -1078,6 +1230,20 @@ function resolveSubjectPosition(subject, { allowCollectionMaterialization = true
   return { position: Cesium.Cartesian3.clone(subject.position), presence: SUBJECT_PRESENCE.LIVE };
 }
 
+/**
+ * Locate a subject inside its layer's live collection, keeping the last known
+ * position when it is gone.
+ *
+ * Presence comes from the layer's O(1) `hasContact`, never from the rows:
+ * `getAllPositions` stops at its cap and the flights layer routinely carries
+ * ~11k contacts against a 1,000-row cap, so "not in the rows" is not "gone".
+ * The rows are only consulted for a fresher position — a contact past the cap
+ * keeps its last known position while still reading as present.
+ * @param {{id: string, position: Cesium.Cartesian3}} subject Current subject.
+ * @param {Array<{id: string, position: Cesium.Cartesian3}>} rows Live collection rows.
+ * @param {{hasContact?: function}} layer The owning source layer.
+ * @returns {{position: Cesium.Cartesian3, presence: string}} Position plus presence verdict.
+ */
 function collectionSubjectPosition(subject, rows, layer) {
   const collection = Array.isArray(rows) ? rows : [];
   const current = collection.find((item) => String(item.id) === String(subject.id));
@@ -1094,6 +1260,22 @@ function collectionSubjectPosition(subject, rows, layer) {
   };
 }
 
+/**
+ * Re-resolve a live subject's DISPLAY label from the layer that owns it.
+ *
+ * The subject snapshot is captured once at selection time, but a contact's
+ * label INPUTS can arrive later: adsbdb enrichment supplies a registration
+ * seconds after a callsign-less aircraft is selected, so every other surface
+ * swapped `ae1fa4` → `N123AB` while the cached Context subject kept the hex.
+ * The owning layer's tracked-subject accessor already applies the layer's
+ * label convention (callsign → registration → icao24), so ask it rather than
+ * re-deriving the chain here.
+ *
+ * Identity (`subject.id`) is NEVER re-derived — only the rendered string.
+ * @param {{layerId: string, id: string, label: string}} subject Current subject.
+ * @returns {string} The current label, or the cached one when the owning layer
+ *   has no tracked subject (e.g. a cross-layer handoff is in flight).
+ */
 function resolveSubjectLabel(subject) {
   if (!isFlightLayer(subject?.layerId)) return subject?.label;
   const layer = subject.layerId === 'flights' ? flightsLayer : militaryFlightsLayer;
@@ -1182,16 +1364,43 @@ function clearAwarenessSubject() {
   hidePanel();
 }
 
+/**
+ * Quantized camera-pose signature, or '' when the camera cannot report a full
+ * pose yet. An unknown pose reads as PARKED, so a camera that is still coming
+ * up can never be mistaken for continuous movement.
+ * @param {Cesium.Camera|null|undefined} camera
+ * @returns {string}
+ */
 function cameraMotionSignature(camera) {
   if (!camera?.positionWC || !Number.isFinite(camera.heading)) return '';
   return cameraPoseSignature(camera);
 }
 
+/**
+ * Whether an evaluation actually has a contact to point an arrow at.
+ *
+ * A cohort reports `count: null` when its feed is unavailable or stale, and `0`
+ * when the feed is healthy but empty. Only a positive count puts a marker on
+ * the compass rim, so anything else means there is nothing to animate.
+ * @param {?{cohorts?: Array<{summary?: {count: ?number}}>}} results
+ * @returns {boolean}
+ */
 export function awarenessResultsAreLive(results) {
   const cohorts = Array.isArray(results?.cohorts) ? results.cohorts : [];
   return cohorts.some((cohort) => Number(cohort?.summary?.count) > 0);
 }
 
+/**
+ * Whether Contacts genuinely has per-frame work right now.
+ *
+ * The direction arrows are screen-projected against the camera basis, so they
+ * must be redrawn every frame while the view MOVES. Parked, or with no live
+ * cohort to point at — nothing selected, every feed empty, every feed failed —
+ * there is nothing to animate and Contacts must not be the reason the whole
+ * scene keeps repainting.
+ * @param {object} [snapshot] Explicit state, for tests.
+ * @returns {boolean}
+ */
 export function awarenessNeedsContinuousRender({
   cameraMoving = state.cameraMoving,
   hasSubject = Boolean(state.subject),
@@ -1200,6 +1409,13 @@ export function awarenessNeedsContinuousRender({
   return Boolean(cameraMoving && hasSubject && hasLiveResults);
 }
 
+/**
+ * Take or drop the continuous-render hold to match the current need. Idempotent
+ * (the governor is identity-keyed), and self-healing: the release decision is
+ * made on a frame the hold itself guaranteed, so a hold can never strand the
+ * scene in continuous mode.
+ * @returns {void}
+ */
 function syncAwarenessRenderHold() {
   if (state.enabled && awarenessNeedsContinuousRender()) holdContinuousRender('military-awareness');
   else releaseContinuousRender('military-awareness');
@@ -1340,6 +1556,12 @@ function activateOperationalContext() {
   }).catch((error) => console.warn('[Global Context] dependency enable failed', error));
 }
 
+/**
+ * Pick the observed candidate closest to the current view. This is intentionally
+ * a navigation preference, not a risk, capability, or affiliation calculation.
+ * @param {Array<{position: Cesium.Cartesian3}>} candidates Observed candidates.
+ * @returns {Object|null} The best currently observable candidate.
+ */
 function closestToCurrentView(candidates) {
   if (!Array.isArray(candidates) || !candidates.length) return null;
   const cameraPosition = state.viewer?.camera?.positionWC;
@@ -1358,6 +1580,14 @@ function closestToCurrentView(candidates) {
   return closest;
 }
 
+/**
+ * Focus a single observed, context-priority target after activation. Civilian
+ * and military aircraft compete in one nearest-to-view pool; military is
+ * concatenated first so exact distance ties resolve to military under the
+ * strict comparison. An AIS vessel is only a fallback and is never inferred
+ * to be military. There is deliberately no distance cap.
+ * @returns {boolean} Whether a target was selected and framed.
+ */
 function focusAttentionTarget() {
   if (!state.enabled || state.subject || !state.viewer || state.autoFocusAttempted) return false;
 
@@ -1407,7 +1637,7 @@ const militaryAwarenessLayer = {
     state.passive = params.passive;
     if (state.enabled && wasPassive && !state.passive) activateOperationalContext();
   },
-
+  /** @returns {{ passive: boolean }} Current runtime parameters. */
   getParams() {
     return { passive: state.passive };
   },
@@ -1538,7 +1768,13 @@ const militaryAwarenessLayer = {
       subjectPresent: !state.subjectMissing,
     });
   },
-
+  /**
+   * Release Contact-owned camera tracking without discarding the selected
+   * subject. Reset-to-globe uses this route so the normal Context FOCUS action
+   * can explicitly return to the same contact, while delayed activation work
+   * cannot silently reclaim the camera after the reset.
+   * @returns {boolean} Whether a Contact subject remains selected.
+   */
   releaseCameraOwnership({ preserveVesselSelection = false, origin = 'programmatic' } = {}) {
     ++state.activationId;
     state.autoFocusAttempted = true;

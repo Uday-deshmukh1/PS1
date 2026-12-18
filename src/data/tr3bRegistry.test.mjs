@@ -310,7 +310,7 @@ test('analyst records report the class the contact RENDERS as, in both layers', 
   setTr3b('ae01ce', true);
   assert.equal(mapFlightAnalystRecord('a1b2c3', civil).aircraftClass, 'tr3b');
   assert.equal(mapMilitaryAnalystRecord('ae01ce', mil).aircraftClass, 'tr3b');
-
+  // Per-contact, never global.
   assert.equal(mapFlightAnalystRecord('deadbe', civil).aircraftClass, 'airliner');
 
   setTr3b('a1b2c3', false);

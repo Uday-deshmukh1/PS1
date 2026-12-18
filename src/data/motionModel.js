@@ -10,6 +10,16 @@ export function norm360(deg) {
   return ((deg % 360) + 360) % 360;
 }
 
+/**
+ * Lift a repeated grounded fix to a newly resolved render floor without
+ * manufacturing a new source timestamp or changing its reported lat/lon.
+ * Airborne fixes and downward candidates are deliberately left untouched.
+ *
+ * @param {{position: Cesium.Cartesian3}|null} newest
+ * @param {Cesium.Cartesian3|null} candidatePosition
+ * @param {boolean} onGround
+ * @returns {boolean} True when the stored position was lifted.
+ */
 export function liftRepeatedGroundFix(newest, candidatePosition, onGround) {
   if (!onGround || !newest?.position || !candidatePosition) return false;
   const stored = Cesium.Cartographic.fromCartesian(
@@ -158,6 +168,25 @@ export const CORRIDOR_MAX_LENGTH_M = 1300;
 
 const _scratchProjectArc = { east: 0, north: 0, endCourseDeg: 0 };
 
+/**
+ * Where a ground contact will be after `dtSec`, using the SAME kinematics the
+ * dead-reckon uses: `arcOffsetEnu`, which integrates a constant-rate turn
+ * rather than running a straight tangent. A taxiing contact in a sustained
+ * turn leaves the tangent within a few hundred metres, so a straight
+ * projection would aim the display-floor corridor at ground it never crosses
+ * while its actual arc stays cold.
+ *
+ * Flat-earth ENU→lat/lon on purpose: the only consumer quantises the result to
+ * ~111 m cells over ≤1 km legs, where the spherical error is centimetres. The
+ * TURN, not the earth model, is what mattered.
+ *
+ * @param {number} lat @param {number} lon - Start, degrees.
+ * @param {number} courseDeg - Instantaneous course (0 = north, 90 = east).
+ * @param {number} speedMps - Ground speed.
+ * @param {number} turnRateDps - Signed turn rate; 0 gives a straight leg.
+ * @param {number} dtSec - Seconds ahead; 0 or negative returns the start.
+ * @returns {{lat: number, lon: number}} Projected coordinate, degrees.
+ */
 export function projectGroundArcLatLon(lat, lon, courseDeg, speedMps, turnRateDps, dtSec) {
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return { lat, lon };
   if (!Number.isFinite(courseDeg) || !Number.isFinite(speedMps) || !Number.isFinite(dtSec)
@@ -173,6 +202,36 @@ export function projectGroundArcLatLon(lat, lon, courseDeg, speedMps, turnRateDp
   };
 }
 
+/**
+ * The PATH a grounded contact's display is about to walk — the ground its floor
+ * needs to be warm for, as a polyline rather than a single endpoint.
+ *
+ * Two regimes, matching what the dead-reckon actually does:
+ *  - INTERPOLATING: the display LERPS a straight chord between two fixes, so a
+ *    two-point corridor to the newest fix is exact.
+ *  - EXTRAPOLATING (coasting past the newest fix, or the pre-history warm-up):
+ *    the display integrates a constant-rate turn away from that fix. A single
+ *    projected endpoint would still be joined to the start by a straight chord,
+ *    so a sustained turn's arc — where the contact actually goes — would be
+ *    left cold. Sampling the arc keeps corridor and display on one path.
+ *
+ * @param {object} p
+ * @param {boolean} p.extrapolating - Whether the display position was extrapolated.
+ * @param {number} p.displayLat @param {number} p.displayLon - Where it renders now.
+ * @param {number} p.courseDeg - Course of the displayed motion.
+ * @param {number} p.speedMps - Displayed ground speed.
+ * @param {number} [p.turnRateDps] - The contact's estimated turn rate.
+ * @param {number} p.fixLat @param {number} p.fixLon - The newest fix.
+ * @param {number} p.lookaheadSec - How far ahead to project when extrapolating.
+ * The sample COUNT derives from the arc's length so spacing stays at
+ * CORRIDOR_SAMPLE_SPACING_M whatever the speed, and the arc is truncated at
+ * CORRIDOR_MAX_LENGTH_M rather than thinned — the same discipline the straight
+ * walk uses. A fixed count silently widened its spacing as speed rose, and the
+ * chords between widely spaced samples cut corners off the contact's own path,
+ * leaving cells it genuinely occupies cold.
+ *
+ * @returns {Array<{lat: number, lon: number}>} Polyline, display position first.
+ */
 export function corridorPathLatLon({
   extrapolating, displayLat, displayLon, courseDeg, speedMps, turnRateDps = 0,
   fixLat, fixLon, lookaheadSec,
@@ -217,6 +276,20 @@ const _forwardFixArc = { east: 0, north: 0, endCourseDeg: 0 };
 const _forwardFixEnu = new Cesium.Matrix4();
 const _forwardFixOffset = new Cesium.Cartesian3();
 
+/**
+ * Create a forward-only synthetic fix when a repeated position epoch carries
+ * newer velocity or course data. The prior fix remains immutable: its own
+ * kinematics project it to `epochMs`, and only the returned fix adopts the new
+ * kinematics. This prevents a late course change from reprojecting the entire
+ * stale interval and snapping the rendered contact by kilometres.
+ *
+ * @param {{time: Cesium.JulianDate, epochMs?: number, position: Cesium.Cartesian3,
+ *   velocity?: number, track?: number}} newest Existing immutable history fix.
+ * @param {{epochMs: number, velocity: number, track: number, turnRateDps?: number}} next
+ *   New kinematics and the wall/source epoch at which they become authoritative.
+ * @returns {{time: Cesium.JulianDate, epochMs: number, position: Cesium.Cartesian3,
+ *   velocity: number, track: number}|null} Forward synthetic fix, or null.
+ */
 export function synthesizeForwardKinematicsFix(newest, next = {}) {
   if (!newest?.position || !newest?.time || !Number.isFinite(next.epochMs)) return null;
   const startEpochMs = Number.isFinite(newest.epochMs)

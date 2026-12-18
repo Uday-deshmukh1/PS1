@@ -6,22 +6,65 @@ const CHUNK_SIZE = 200;
 
 const GEOID_FALLBACK_COOLDOWN_MS = 60_000;
 
+/**
+ * In-memory cache: `"lat.toFixed(5),lon.toFixed(5)"` -> `{ellipsoid, source}`.
+ * Module-scoped (not exported) — the only reads are through
+ * `cachedEllipsoidalGround` and the internal lookup in
+ * `resolveEllipsoidalGround`.
+ * @type {Map<string, {ellipsoid: number, source: 'reearth'|'geoid-fallback', retryAt?: number}>}
+ */
 const cache = new Map();
 
+/**
+ * Builds the rounded cache key shared between the in-memory cache and the
+ * `points` string sent to the proxy (see file header, point 2).
+ * @param {number} lat
+ * @param {number} lon
+ * @returns {string}
+ */
 function cacheKey(lat, lon) {
   return `${lat.toFixed(5)},${lon.toFixed(5)}`;
 }
 
+/**
+ * Synchronous read of a previously resolved ellipsoidal ground height.
+ * Returns null if this exact (rounded) coordinate hasn't been resolved yet
+ * by either the proxy path or the geoid-fallback path.
+ * @param {number} lat
+ * @param {number} lon
+ * @returns {number|null}
+ */
 export function cachedEllipsoidalGround(lat, lon) {
   const entry = cache.get(cacheKey(lat, lon));
   return entry ? entry.ellipsoid : null;
 }
 
+/**
+ * Field-test round 5 (2026-07-06, the "sea-level poison"): like
+ * cachedEllipsoidalGround but returns null for geoid-FALLBACK entries —
+ * only a real Re:Earth value counts. A fallback (cached when the proxy
+ * failed mid-burst) is the geoid surface, which at Austin sits ~165 m below
+ * the airport: floors built on it sank every sprite/trail, and the mesh
+ * sampler's sanity gate rejected REAL surface samples against it. Floor
+ * consumers read THIS; the plain read stays for display-only consumers.
+ * @param {number} lat
+ * @param {number} lon
+ * @returns {number|null}
+ */
 export function cachedRealEllipsoidalGround(lat, lon) {
   const entry = cache.get(cacheKey(lat, lon));
   return entry && entry.source === 'reearth' ? entry.ellipsoid : null;
 }
 
+/**
+ * Fetches one chunk (<=CHUNK_SIZE points) from the `/api/terrain/heights`
+ * proxy. Returns a Map keyed by the same rounded cache key so callers can
+ * look results up positionally-independent of upstream response ordering.
+ * Throws on any failure (non-ok response, network error, malformed body) —
+ * callers decide the fallback behavior per point.
+ * @param {Array<{key: string, lat: number, lon: number}>} chunk
+ * @returns {Promise<Map<string, number>>} key -> ellipsoid height (m)
+ */
 async function fetchChunk(chunk) {
 
   const pointsParam = chunk.map(({ lat, lon }) => `${lon.toFixed(5)},${lat.toFixed(5)}`).join(';');
@@ -45,11 +88,43 @@ async function fetchChunk(chunk) {
   return out;
 }
 
+/**
+ * Computes the geoid-fallback ellipsoidal height for one point per the
+ * brief's fallback chain: `sourceOrthometricM + geoidHeight` when a finite
+ * orthometric source height is available, else `geoidHeight` alone (treats
+ * the point as if it were at the geoid, i.e. H≈0 — a coast-level prior).
+ * Assumes `ensureGeoidReady()` has already resolved.
+ * @param {number} lat
+ * @param {number} lon
+ * @param {number} [sourceOrthometricM]
+ * @returns {number}
+ */
 function geoidFallback(lat, lon, sourceOrthometricM) {
   const n = geoidHeight(lat, lon);
   return Number.isFinite(sourceOrthometricM) ? sourceOrthometricM + n : n;
 }
 
+/**
+ * Resolves ellipsoidal ground height for a batch of coordinates, in order.
+ *
+ * - Results already warm in the in-memory cache are returned without any
+ *   network call.
+ * - Remaining (deduplicated) coordinates are sent to `/api/terrain/heights`
+ *   in sequential chunks of <=200 points.
+ * - If a chunk request fails (network error, non-ok HTTP, malformed body),
+ *   every point in THAT chunk falls back to geoid math
+ *   (`sourceOrthometricM + geoidHeight` or `geoidHeight` alone) rather than
+ *   failing the whole batch — a transient proxy outage in the middle of a
+ *   large batch shouldn't blank out entities whose chunk happened to land
+ *   earlier or later.
+ * - Every resolved value (proxy or fallback) is written back into the
+ *   in-memory cache before this function returns, so a later call — even
+ *   with a real proxy round-trip pending — sees a warm hit.
+ *
+ * @param {Array<{lat:number, lon:number, sourceOrthometricM?:number}>} coords
+ * @returns {Promise<Array<{ellipsoid:number, source:'reearth'|'geoid-fallback'}>>}
+ *   Same length and order as `coords`.
+ */
 export async function resolveEllipsoidalGround(coords) {
   if (!Array.isArray(coords) || coords.length === 0) return [];
 

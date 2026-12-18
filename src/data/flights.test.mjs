@@ -1147,6 +1147,8 @@ test('display floor: a model handoff back onto a COLD cell takes the neighbourho
     `resumed at ${back} — a seed that outranked the neighbourhood would resume at 201.5`);
 });
 
+// ration. An earlier draft added a global per-tick budget with a fairness queue
+
 test('display floor: every grounded contact is floored on the tick it asks', () => {
   _clearDisplayFloorStateForTest();
   _clearMeshFloorCellsForTest();

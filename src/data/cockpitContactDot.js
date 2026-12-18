@@ -1,5 +1,11 @@
-
-
+/**
+ * Lazily create the shared white contact pip used by aircraft layers while the
+ * first-person cockpit is active. Cesium multiplies this white texture by the
+ * billboard color, so civilian and military owners retain their provenance
+ * colors without maintaining separate image assets.
+ *
+ * @returns {string} One stable data-URL identity shared by every billboard.
+ */
 export function cockpitContactDotImage() {
   if (cockpitContactDotImage._dataUrl) return cockpitContactDotImage._dataUrl;
 

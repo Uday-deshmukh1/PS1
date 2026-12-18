@@ -423,6 +423,8 @@ test('regionFramingPlan: invalid viewports return null', () => {
   assert.equal(regionFramingPlan({ southwest: { lat: NaN, lng: 0 }, northeast: { lat: 1, lng: 1 } }), null);
 });
 
+// must sit inside the app's own 'global' view-scale band (>12,000 km camera height,
+
 test('GLOBE_VIEW preset height sits in the global view band', () => {
   assert.ok(GLOBE_VIEW.heightM > 12000000, `must classify as global band, got ${GLOBE_VIEW.heightM}`);
   assert.ok(GLOBE_VIEW.heightM <= 20000000, `must stay under the 20,000 km ceiling, got ${GLOBE_VIEW.heightM}`);

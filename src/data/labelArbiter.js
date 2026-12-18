@@ -671,10 +671,22 @@ export class LabelArbiter {
     return list;
   }
 
+  /**
+   * Number of live states, for indexed per-frame iteration. Callers must not
+   * receive the pooled backing array — a caller that mutated it would desync
+   * the arbiter permanently — and must not iterate `states` directly either,
+   * because a Map iterator allocates a result object per step.
+   * @returns {number}
+   */
   activeStateCount() {
     return this._refreshStateList().length;
   }
 
+  /**
+   * Live state at `index`, valid for the current solve generation.
+   * @param {number} index
+   * @returns {object|undefined}
+   */
   activeStateAt(index) {
     return this._refreshStateList()[index];
   }

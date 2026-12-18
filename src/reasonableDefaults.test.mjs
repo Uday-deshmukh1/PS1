@@ -114,6 +114,8 @@ test('first run opens at 1% OUTSIDE opacity, at every surface that decides it', 
   assert.equal(KEYHOLE_OUTSIDE_OPACITY_DEFAULT, 0.01,
     'owner final lock 2026-08-24: the world overlay reads quieter beyond the keyhole');
 
+  // above, the markup and its readout, ui.js's global post defaults, and the
+
   assert.match(indexHtml, /id="detection-opacity-slider"[^>]*\svalue="1"/,
     'index.html: the OUTSIDE slider ships at 1');
   assert.match(indexHtml, /id="detection-opacity-value"[^>]*>1%</,

@@ -407,6 +407,7 @@ async function vesselRowsAroundTarget(page) {
       const angle = (i / 12) * Math.PI * 2;
       const eastM = Math.cos(angle) * (15 + (i % 3) * 12);
       const northM = Math.sin(angle) * (15 + (i % 3) * 12);
+      // Cesium.Transforms is not global; a small local lat/lon offset is
 
       const carto = Cartographic.fromCartesian(target, ellipsoid);
       const lat = carto.latitude * 180 / Math.PI + northM / 111_320;

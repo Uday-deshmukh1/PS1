@@ -106,6 +106,11 @@ const AIS_HEALTHY_STATUSES = new Set(['live', 'open']);
 
 const AIS_DEGRADED_STATUSES = new Set(['stale', 'reconnecting', 'down', 'auth-failed']);
 
+/**
+ * Seconds until the server's next reconnect attempt, or 0 when none is
+ * scheduled. Mirrors the flights layer's `retryInSec` chip affordance.
+ * @returns {number}
+ */
 function aisRetryInSec() {
 
   if (state.transportStatus === 'auth-failed') return 0;
@@ -114,6 +119,12 @@ function aisRetryInSec() {
   return Math.max(0, Math.ceil((at - _aisRuntime.now()) / 1000));
 }
 
+/**
+ * Chip text for a feed the server has reported as not delivering.
+ * @param {string} status - 'stale' | 'reconnecting' | 'down'
+ * @param {Object} payload - Parsed /api/ais-live JSON.
+ * @returns {string}
+ */
 function describeDegradedAisFeed(status, payload) {
   if (status === 'auth-failed') {
 
@@ -132,6 +143,16 @@ function describeDegradedAisFeed(status, payload) {
     : `reconnecting to feed…${suffix}`;
 }
 
+/**
+ * Derive a surfaced error string from an /api/ais-live payload, or null when the
+ * feed has accepted product data. Socket transport, message receipt, and usable
+ * vessel positions are separate health stages: an open socket with no message
+ * or no accepted positions must not read as a fresh successful update.
+ *
+ * @param {Object|null|undefined} payload - Parsed /api/ais-live JSON.
+ * @param {number} acceptedRowCount - Number of rows accepted by vessel normalization.
+ * @returns {string|null} A short reason for the chip, or null if healthy.
+ */
 export function deriveAisFeedError(payload, acceptedRowCount) {
   const status = payload && typeof payload.status === 'string' ? payload.status : null;
 
@@ -154,6 +175,13 @@ function hasUsableVesselCoordinates(row) {
   return Number.isFinite(Number(row?.lat)) && Number.isFinite(Number(row?.lon));
 }
 
+/**
+ * Classify one server snapshot before any destructive reconciliation.
+ * @param {Object|null|undefined} payload - Parsed /api/ais-live payload.
+ * @returns {{transportStatus: string|null, lastMessageAt: number|string|null,
+ *   rawRows: Array<Object>, acceptedRows: Array<Object>, rawRowCount: number,
+ *   acceptedRowCount: number, error: string|null}}
+ */
 export function classifyAisFeedSnapshot(payload) {
   const rawRows = Array.isArray(payload?.rows) ? payload.rows : [];
   const acceptedRows = rawRows.filter(hasUsableVesselCoordinates);
@@ -172,6 +200,18 @@ export function classifyAisFeedSnapshot(payload) {
   };
 }
 
+/**
+ * Map one internal vessel record to a plain JSON-safe analyst record
+ * (analyst query engine seam). Pure — no Cesium types. Missing/unknown
+ * fields are null, never NaN/undefined. navStatus is always null: the
+ * /api/ais-live proxy does not surface AIS NavigationalStatus, so it
+ * cannot be derived client-side.
+ * @param {Object|null|undefined} record - `state.vesselMap`/`state.vesselRecords` entry.
+ * @returns {{id: string|null, mmsi: string|null, name: string|null,
+ *   lat: number|null, lon: number|null, speedKts: number|null,
+ *   courseDeg: number|null, shipType: string|null, destination: string|null,
+ *   navStatus: null}}
+ */
 export function mapAnalystRecord(record) {
   const num = (v) => (Number.isFinite(v) ? v : null);
   const text = (v) => { const t = String(v ?? '').trim(); return t || null; };
@@ -191,12 +231,38 @@ export function mapAnalystRecord(record) {
   };
 }
 
+/**
+ * True once the EGM96 geoid grid has loaded (fire-and-forget warm at
+ * enable(), aircraft idiom — see militaryFlights.js). Gates all synchronous
+ * geoidHeight() reads so a poll can never throw pre-load.
+ * @type {boolean}
+ */
 let _geoidReady = false;
 
+/**
+ * Ellipsoidal render height (m) for a sea-surface object: the local geoid
+ * undulation N plus a small lift. The sea surface ≈ the geoid, which sits
+ * −106…+85 m off the WGS84 ellipsoid worldwide (Rotterdam ≈ +45 m — at
+ * height 0 the tile sea mesh occludes every chevron; Houston ≈ −27 m).
+ * Pure seam, exported for unit tests.
+ * @param {number|null|undefined} geoidN - Undulation N (m), or null/undefined while the grid is cold.
+ * @param {number} liftM - Lift above the sea surface (m).
+ * @returns {number} Ellipsoidal height h = N + lift (N treated as 0 when absent).
+ */
 export function vesselDatumHeightM(geoidN, liftM) {
   return (Number.isFinite(geoidN) ? geoidN : 0) + liftM;
 }
 
+/**
+ * Reduce one vessel-selection gesture to the layer-owned action it should
+ * perform. The interaction handler reserves only vessel-record residuals and
+ * trail picks as no-ops. The interaction wire also reserves sibling-owned
+ * picks before this reducer so their camera action cannot mutate AIS state.
+ *
+ * @param {{selectedMmsi?: string|number|null, pickedMmsi?: string|number|null,
+ *   gesture?: 'click'|'escape'}} input - Current selection plus owned pick.
+ * @returns {{action: 'none'|'select'|'deselect'}}
+ */
 export function reduceVesselSelection(input = {}) {
   const selectedMmsi = normalizeSelectionMmsi(input.selectedMmsi);
   const pickedMmsi = normalizeSelectionMmsi(input.pickedMmsi);
@@ -227,10 +293,17 @@ function normalizeSelectionMmsi(value) {
   return text || null;
 }
 
+/**
+ * Geoid undulation N at (lat, lon), or null until the grid has loaded.
+ * @param {number} lat
+ * @param {number} lon
+ * @returns {number|null}
+ */
 function currentGeoidN(lat, lon) {
   return _geoidReady ? geoidHeight(lat, lon) : null;
 }
 
+/** @type {Map<string, string>} `${cssColor}:${variant}` -> chevron SVG data URL */
 const shipIconCache = new Map();
 
 const aisLiveVesselsLayer = {
@@ -316,6 +389,11 @@ const aisLiveVesselsLayer = {
     resetState();
   },
 
+  /**
+   * Find a vessel by exact MMSI or case-insensitive name substring.
+   * @param {string|number} query MMSI or partial vessel name.
+   * @returns {{ mmsi: string, name: string, position: Cesium.Cartesian3, latitude: number, longitude: number, speedKt: number|null, course: number|null, type: string }|null}
+   */
   findByQuery(query) {
     if (query === null || query === undefined) return null;
     const records = state.vesselRecords;
@@ -347,6 +425,13 @@ const aisLiveVesselsLayer = {
     };
   },
 
+  /**
+   * Get vessels within a range of a point, sorted nearest-first.
+   * @param {Cesium.Cartesian3} centerCartesian Center of the search.
+   * @param {number} rangeM Max distance in meters (non-finite = unbounded).
+   * @param {number} [maxCount=25] Maximum entries to return.
+   * @returns {Array<{ mmsi: string, name: string, position: Cesium.Cartesian3, distanceM: number }>}
+   */
   getNearby(centerCartesian, rangeM, maxCount = 25) {
     const records = state.vesselRecords;
     if (!centerCartesian || !Array.isArray(records) || !records.length) return [];
@@ -366,6 +451,22 @@ const aisLiveVesselsLayer = {
     return entries.slice(0, cap);
   },
 
+  /**
+   * Get positions of all currently loaded vessels.
+   * @param {number} [maxCount=800] Maximum entries to return.
+   * @returns {Array<{ id: string, label: string, position: Cesium.Cartesian3, latitude: number, longitude: number }>}
+   */
+  /**
+   * Whether this layer still carries a vessel, in O(1).
+   *
+   * Mirror of `flights.hasContact`: presence consumers must not infer absence
+   * from the capped `getAllPositions` rows. `vesselMap` is MMSI-keyed.
+   * A disabled layer keeps its records, so it must decline rather than answer
+   * from data the user can no longer see.
+   * @param {string} mmsi Vessel identifier.
+   * @returns {boolean|null} Presence, or null when the layer is disabled or
+   *   holds no data and therefore cannot answer.
+   */
   hasContact(mmsi) {
     if (!state.enabled || !state.vesselMap || state.vesselMap.size === 0) return null;
     if (!mmsi) return false;
@@ -393,6 +494,14 @@ const aisLiveVesselsLayer = {
     return result;
   },
 
+  /**
+   * Snapshot the layer's in-memory vessel records as plain JSON-safe
+   * objects for the analyst query engine. On-demand only (called at most
+   * once per spoken query) — zero per-frame cost, no listeners, no caching.
+   * Returns [] while the layer is disabled or empty.
+   * @param {number} [maxCount=2000] - Maximum records to return (truncation).
+   * @returns {Array<Object>} See mapAnalystRecord for the record shape.
+   */
   getAnalystRecords(maxCount = 2000) {
     if (!state.enabled) return [];
     const records = state.vesselRecords;
@@ -406,6 +515,12 @@ const aisLiveVesselsLayer = {
     return result;
   },
 
+  /**
+   * Select a vessel by MMSI via the same path as a map click
+   * (highlight + HUD update).
+   * @param {string|number} mmsi Vessel MMSI.
+   * @returns {boolean} True if a matching vessel was selected.
+   */
   selectById(mmsi) {
     if (mmsi === null || mmsi === undefined) return false;
     const target = String(mmsi).trim();
@@ -416,11 +531,19 @@ const aisLiveVesselsLayer = {
     return true;
   },
 
+  /**
+   * Clear the current vessel selection and reset the HUD readout.
+   * @returns {boolean} Always true.
+   */
   clearSelection() {
     clearVesselInspection();
     return true;
   },
 
+  /**
+   * Get info about the currently selected vessel.
+   * @returns {{ mmsi: string, name: string, latitude: number, longitude: number, speedKt: number|null, course: number|null, type: string }|null}
+   */
   getSelectedInfo() {
     const record = state.selectedRecord;
     if (!record) return null;
@@ -435,6 +558,15 @@ const aisLiveVesselsLayer = {
     };
   },
 
+  /**
+   * Return a subset of vessels for the universal detection overlay.
+   * Deterministic stride sampling distributes selections evenly across the
+   * current record list while honoring the overlay's per-layer budget.
+   * @param {Object} [options={}] - Options from the detection system.
+   * @param {number} [options.maxCount] - Maximum objects to return (defaults to all).
+   * @param {number} [options.seed] - Seed offset for stride sampling.
+   * @returns {Array<{position: Cesium.Cartesian3, id: string, type: string, skipLabel: boolean}>}
+   */
   getDetectableObjects(options = {}) {
     if (!state.enabled || !state.billboardCollection || !state.billboardCollection.show) return [];
     const records = state.vesselRecords;
@@ -518,18 +650,18 @@ const state = {
   acceptedRowCount: 0,
 
   sessionId: 0,
-
+  /** @type {'idle'|'loading'|'ready'|'unavailable'} */
   firstConnectPhase: 'idle',
   firstConnectStartedAt: null,
   firstConnectDeadline: null,
   firstConnectTimer: null,
   abort: null,
   billboardCollection: null,
-
+  /** @type {Array<Object>} Flat render list: keyed records + unkeyed records */
   vesselRecords: [],
-
+  /** @type {Map<string, Object>} MMSI -> vessel record (identity across refreshes) */
   vesselMap: new Map(),
-
+  /** @type {Array<Object>} Records with no MMSI — rebuilt fresh each refresh */
   unkeyedRecords: [],
   clickHandler: null,
 
@@ -549,13 +681,13 @@ const state = {
   activeFocusCount: 0,
   activeLabelCount: 0,
   selectedRecord: null,
-
+  /** @type {{setPositions: Function, clear: Function, destroy: Function}|null} Selected-vessel fading trail */
   trail: null,
-
+  /** @type {Cesium.Cartesian3[]} Chronological trail vertices (oldest first) */
   trailPositions: [],
-
+  /** @type {string|null} MMSI that owns the active selected-vessel trail. */
   trailMmsi: null,
-
+  /** @type {number} Monotonic token — invalidates in-flight backfill responses */
   trailBackfillToken: 0,
 };
 
@@ -799,6 +931,16 @@ function ensureCollections(viewer) {
   registerSpriteCollection('ais', state.billboardCollection);
 }
 
+/**
+ * Reconcile the incoming AIS rows against the MMSI-keyed record map.
+ * Existing records are updated in place (position/heading/label) so identity
+ * and selection survive refreshes; new vessels are added; vanished vessels are
+ * removed — except the selected vessel, which is pinned for up to
+ * SELECTED_PIN_REFRESHES consecutive misses with a stale HUD readout.
+ * Rows without an MMSI are rendered unkeyed and rebuilt fresh each refresh.
+ * @param {Cesium.Viewer} viewer - The Cesium viewer instance.
+ * @param {Array<Object>} rows - Raw AIS rows from the live API.
+ */
 function reconcileVessels(viewer, rows) {
   ensureCollections(viewer);
 
@@ -852,6 +994,13 @@ function reconcileVessels(viewer, rows) {
   updateVisibility(true);
 }
 
+/**
+ * Create the billboard primitive for a freshly added vessel record. Map labels
+ * are canvas cards (vesselLabels.js) rebuilt by the declutter pass — no
+ * per-record label primitive exists anymore.
+ * @param {Object} record - Normalized vessel record.
+ * @param {Cesium.EllipsoidalOccluder|null} occluder - Horizon occluder for initial visibility.
+ */
 function addRecordPrimitives(record, occluder) {
   const visible = state.enabled && isVisible(record.surfacePosition, occluder);
   record.billboard = state.billboardCollection.add({
@@ -870,6 +1019,14 @@ function addRecordPrimitives(record, occluder) {
   });
 }
 
+/**
+ * Update an existing record (and its primitives) from a freshly normalized row,
+ * preserving object identity so selection and the click-pick id stay valid.
+ * Billboard image is only reassigned when the resolved icon actually changes
+ * (type recolor) to avoid thousands of redundant texture lookups per refresh.
+ * @param {Object} record - Existing vessel record in state.vesselMap.
+ * @param {Object} next - Freshly normalized record for the same MMSI.
+ */
 function updateRecordInPlace(record, next) {
   const selected = record === state.selectedRecord;
   const prevIcon = shipIcon(record, selected);
@@ -908,6 +1065,10 @@ function updateRecordInPlace(record, next) {
   }
 }
 
+/**
+ * Remove a record's billboard primitive from its collection.
+ * @param {Object} record - Vessel record to tear down.
+ */
 function removeRecordPrimitives(record) {
   if (!record) return;
   if (record.billboard && state.billboardCollection) {
@@ -961,6 +1122,14 @@ function shipScale(record) {
   return 0.6;
 }
 
+/**
+ * Best available real-world direction of travel for a vessel, degrees
+ * clockwise from north (true heading preferred, course-over-ground fallback).
+ * Screen rotation is computed from this by the shared projected-rotation
+ * pass in updateVisibility — never directly from the compass value.
+ * @param {Object} record - Vessel record.
+ * @returns {number} Course in degrees (0 when unknown).
+ */
 function vesselCourseDeg(record) {
   const direction = record.heading ?? record.course;
   return Number.isFinite(direction) ? direction : 0;
@@ -1054,6 +1223,12 @@ function updateVisibility(force = false) {
   }
 }
 
+/**
+ * Apply focus alpha to vessel sprites. Kept as a production wire seam so the
+ * animation/deadband contract can be tested without constructing WebGL.
+ * @param {object} input
+ * @returns {{writes:number,transitioning:boolean,activeCount:number,ran:boolean}}
+ */
 export function applyVesselFocusDeemphasis({
   records,
   target,
@@ -1107,6 +1282,16 @@ function isVisible(surfacePosition, occluder) {
   return occluder.isPointVisible(surfacePosition);
 }
 
+/**
+ * Source selector for the shared world-overlay pipeline: the
+ * grid declutter picks which vessels get cards — one winner per screen-space
+ * grid cell, priority-ranked, capped — and publishes presentation entries to
+ * the host, which owns projection, final placement, fade and paint. Runs on the
+ * throttled visibility pass and forced refreshes, never per frame. The
+ * selected vessel always gets its full-detail card, even when horizon-culled
+ * from the ambient candidates; its protected entry bypasses ambient quotas.
+ * @param {Array<Object>} records - Horizon-visible vessel records.
+ */
 function updateClusteredLabels(records) {
   const viewer = state.viewer;
   const scene = viewer?.scene;
@@ -1151,6 +1336,12 @@ function updateClusteredLabels(records) {
   publishVesselOverlayEntries(entries);
 }
 
+/**
+ * Publish a complete, bounded source snapshot to the shared host. The source
+ * selector remains authoritative for the 118 px grid and 150 px separation;
+ * the host then composes this demand with sibling ambient-card sources.
+ * @param {Object[]} entries Formatted vessel card entries.
+ */
 function publishVesselOverlayEntries(entries) {
   const canvas = state.viewer?.scene?.canvas || state.viewer?.canvas;
   const width = Number(canvas?.clientWidth) || 0;
@@ -1324,6 +1515,13 @@ function selectVessel(record) {
   }
 }
 
+/**
+ * Build a slightly lifted trail vertex for a vessel record — raised
+ * TRAIL_HEIGHT_M above the sea surface (geoid, same datum as the anchor)
+ * to avoid z-fighting.
+ * @param {Object} record - Vessel record with lat/lon.
+ * @returns {Cesium.Cartesian3|null} Lifted position, or null without a fix.
+ */
 function vesselTrailPosition(record) {
   if (!Number.isFinite(record?.lat) || !Number.isFinite(record?.lon)) return null;
   const heightM = vesselDatumHeightM(currentGeoidN(record.lat, record.lon), TRAIL_HEIGHT_M);
@@ -1340,6 +1538,11 @@ function refloorVesselRecords() {
   }
 }
 
+/**
+ * Start (or restart) the selected vessel's trail: seed with the current
+ * position, render, then fire-and-forget the server ring-buffer backfill.
+ * @param {Object} record - Freshly selected vessel record.
+ */
 function startSelectedVesselTrail(record) {
   state.trailBackfillToken += 1;
   state.trailMmsi = record.mmsi;
@@ -1353,6 +1556,16 @@ function startSelectedVesselTrail(record) {
   backfillVesselTrail(record.mmsi, state.trailBackfillToken);
 }
 
+/**
+ * Fire-and-forget backfill from the server-side per-MMSI ring buffer
+ * (PRD F3 — "recent path" since server boot, not voyage history). Older
+ * samples are spliced AHEAD of the live accumulation, capped at
+ * TRAIL_MAX_POINTS (newest kept). Any failure (404/timeout/malformed)
+ * silently keeps the live-only trail.
+ * @param {string} mmsi - MMSI of the selected vessel.
+ * @param {number} token - Backfill token captured at request time.
+ * @returns {Promise<void>}
+ */
 async function backfillVesselTrail(mmsi, token) {
   let samples = null;
   try {
@@ -1386,6 +1599,11 @@ async function backfillVesselTrail(mmsi, token) {
   if (state.trail) state.trail.setPositions(state.trailPositions);
 }
 
+/**
+ * Append the selected vessel's refreshed position to its trail when it has
+ * moved more than TRAIL_MIN_MOVE_M from the last trail vertex.
+ * @param {Object} record - Selected vessel record after an in-place update.
+ */
 function appendSelectedVesselTrailFix(record) {
   if (!state.trail) return;
   const next = vesselTrailPosition(record);
@@ -1412,6 +1630,12 @@ function destroySelectedVesselTrail() {
   }
 }
 
+/**
+ * Register (or refresh) the selected vessel in the shared context store so
+ * the realtime/voice layer can describe what the user has selected.
+ * @param {Object} record - Selected vessel record.
+ * @returns {Object|null} The context record, or null if registration failed.
+ */
 function registerSelectedContext(record) {
   if (!record?.mmsi) return null;
   try {
@@ -1454,6 +1678,11 @@ function clearSelection({ preserveTrail = false, evicted = false } = {}) {
   }
 }
 
+/**
+ * @param {object} [options] Clear origin.
+ * @param {boolean} [options.evicted=false] The vessel aged out of the feed
+ *   rather than being deselected.
+ */
 function clearVesselInspection({ evicted = false } = {}) {
   clearSelection({ evicted });
   resetSelectedVesselHud();
@@ -1484,6 +1713,14 @@ function trimHudValue(value, maxLength) {
   return text.length > maxLength ? `${text.slice(0, maxLength - 3)}...` : text;
 }
 
+/**
+ * Card model for an ambient (decluttered-in) vessel — name title plus one
+ * compact type/speed/heading detail line, anchored at the record's current
+ * rendered position (height-datum caveat: no datum work here). Pure —
+ * exported for unit tests.
+ * @param {Object} record - Vessel record.
+ * @returns {Object} vesselLabels entry.
+ */
 export function buildVesselCard(record) {
   const parts = [];
   const type = vesselTypeShort(record);
@@ -1504,6 +1741,14 @@ export function buildVesselCard(record) {
   };
 }
 
+/**
+ * Card model for the click-selected vessel — the full-detail card, drawn last
+ * (on top) and never distance-faded by the overlay. Pinned-but-vanished
+ * vessels carry a STALE marker (mirrors the HUD readout). Pure — exported
+ * for unit tests.
+ * @param {Object} record - Selected vessel record.
+ * @returns {Object} vesselLabels entry.
+ */
 export function buildSelectedVesselCard(record) {
   const direction = record.heading ?? record.course;
   const details = [[
@@ -1541,6 +1786,15 @@ function vesselTypeShort(record) {
   return normalizeVesselType(record.type).toUpperCase().slice(0, 14);
 }
 
+/**
+ * True when `screen` is at least `minSepPx` away from every accepted screen
+ * position (greedy card-declutter accept test, mirroring the FIRMS pass).
+ * Exported for unit tests.
+ * @param {Array<{x: number, y: number}>} accepted - Accepted card positions.
+ * @param {{x: number, y: number}} screen - Candidate window coordinates.
+ * @param {number} minSepPx - Minimum separation in pixels.
+ * @returns {boolean}
+ */
 export function cardScreenSeparated(accepted, screen, minSepPx) {
   const minSq = minSepPx * minSepPx;
   for (let i = 0; i < accepted.length; i += 1) {
@@ -1624,10 +1878,23 @@ function resetState() {
   state.trailBackfillToken = 0;
 }
 
+/**
+ * Bind the production interaction callbacks to mockable viewer/handler
+ * surfaces. Test-only seam; behavior is shared with installInteraction().
+ * @param {Object} viewer - Viewer-like object with scene.pick().
+ * @param {Object} handler - Handler-like object with setInputAction().
+ * @param {Object} keyTarget - EventTarget-like object with add/removeEventListener().
+ * @returns {void}
+ */
 export function _bindVesselInteractionForTest(viewer, handler, keyTarget) {
   bindVesselInteraction(viewer, handler, keyTarget);
 }
 
+/**
+ * Prime the minimum live state needed by interaction/lifecycle wire tests.
+ * @param {Object} [options={}] - Test state values.
+ * @returns {void}
+ */
 export function _setVesselStateForTest(options = {}) {
   resetState();
   const records = Array.isArray(options.records) ? options.records : [];
@@ -1667,6 +1934,12 @@ export function _updateVesselCardsForTest(records = []) {
   updateClusteredLabels(records);
 }
 
+/**
+ * Reconcile AIS rows through the production lifecycle. Test-only seam.
+ * @param {Object} viewer - Viewer-like object.
+ * @param {Array<Object>} rows - Raw AIS rows.
+ * @returns {void}
+ */
 export function _reconcileVesselsForTest(viewer, rows) {
   reconcileVessels(viewer, rows);
 }
@@ -1719,6 +1992,11 @@ export function _getVesselFeedStateForTest() {
   };
 }
 
+/**
+ * Read lifecycle ownership state without exposing the mutable state object.
+ * Test-only seam.
+ * @returns {{trailMmsi: string|null, trailPositionCount: number, vesselCount: number}}
+ */
 export function _getVesselStateForTest() {
   return {
     trailMmsi: state.trailMmsi,

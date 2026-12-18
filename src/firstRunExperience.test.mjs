@@ -155,7 +155,7 @@ test('no storage is touched from a default parameter position', () => {
     /=\s*globalThis\.(local|session)Storage/,
     'storage must be resolved lazily inside a try, never as a default parameter',
   );
-
+  // The only reads of the global areas live inside the guarded resolver.
   const globalReads = [...code.matchAll(/globalThis\.(local|session)Storage/g)];
   assert.equal(globalReads.length, 2, 'exactly two global storage reads, both in resolveStore');
   const resolver = code.slice(code.indexOf('function resolveStore'), code.indexOf('function readStored'));
@@ -387,6 +387,8 @@ test('the tile is the FULLY CONFIGURED experience: quakes and fires together', (
   const environmental = FIRST_RUN_MISSIONS.environmental;
   assert.deepEqual(environmental.layerIds, ['earthquakes', 'local-firms']);
 
+  // FIRMS layer already reports. The misleading part is the GLOBAL chip folding
+
   const module = fs.readFileSync(new URL('./firstRunExperience.js', import.meta.url), 'utf8');
   const table = module.slice(module.indexOf('  environmental: Object.freeze({'), module.indexOf('  explore:'));
   assert.match(table, /KEY REQUIRED/);
@@ -542,7 +544,7 @@ test('the launcher keeps focus, restores it, and never disables the focused butt
   assert.match(module, /event\.key !== 'Tab'/);
   assert.match(module, /event\.key === 'Escape'/);
   assert.match(module, /previouslyFocused\?\.focus/);
-
+  // Capture phase, so the app's global letter hotkeys cannot eat the launcher's keys.
   assert.match(module, /addEventListener\('keydown', onKeyDown, true\)/);
 });
 

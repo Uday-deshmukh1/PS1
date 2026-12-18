@@ -6,22 +6,50 @@ const MAX_SECONDARY = 26;
 
 const M_TO_FT = 3.28084;
 
+/**
+ * Formats an altitude in metres as an aviation flight level (hundreds of feet),
+ * zero-padded to three digits. Returns '' for missing/zero/negative altitude so
+ * the label gracefully degrades to id-only.
+ * @param {number} altitudeMeters - Altitude above sea level in metres.
+ * @returns {string} e.g. 'FL340', or '' when not applicable.
+ */
 export function formatFlightLevel(altitudeMeters) {
   if (!Number.isFinite(altitudeMeters) || altitudeMeters <= 0) return '';
   const fl = Math.round((altitudeMeters * M_TO_FT) / 100);
   return 'FL' + String(fl).padStart(3, '0');
 }
 
+/**
+ * Formats a speed in knots as a short rounded label. Returns '' for
+ * non-positive or non-finite speeds (declutters moored/unknown vessels).
+ * @param {number} knots - Speed over ground in knots.
+ * @returns {string} e.g. '14 kn', or '' when not applicable.
+ */
 export function formatKnots(knots) {
   if (!Number.isFinite(knots) || knots <= 0) return '';
   return Math.round(knots) + ' kn';
 }
 
+/**
+ * Estimates the pixel width of a monospace string without touching the canvas.
+ * For a fixed-advance font, width is exactly length × advance — this avoids a
+ * per-label measureText() call (the old per-frame hot-path stall).
+ * @param {string} text - The string to measure.
+ * @param {number} charWidth - Per-glyph advance width in pixels.
+ * @returns {number} Estimated width in pixels (0 for empty/null).
+ */
 export function monoTextWidth(text, charWidth) {
   if (!text) return 0;
   return text.length * charWidth;
 }
 
+/**
+ * Composes a detection label into a two-tier structure: a bright primary line
+ * (the id/callsign) and a dimmer secondary line ("class · metric"). Missing
+ * class/metric collapse the secondary to '' so the label degrades to id-only.
+ * @param {{id?: string, klass?: string, metric?: string}} obj - Label source fields.
+ * @returns {{primary: string, secondary: string}} Truncated label lines.
+ */
 export function composeLabel(obj) {
   const src = obj || {};
   const primary = String(src.id || '').slice(0, MAX_PRIMARY);
@@ -32,6 +60,15 @@ export function composeLabel(obj) {
   return { primary, secondary };
 }
 
+/**
+ * Computes a 0→1 fade-in alpha for a subtle "acquire" animation, ramping over
+ * fadeMs from the first-seen timestamp. Defaults to fully visible (1) when the
+ * timestamp is unknown or the fade window is non-positive.
+ * @param {number} firstSeenMs - Timestamp the target first appeared.
+ * @param {number} nowMs - Current timestamp.
+ * @param {number} fadeMs - Fade-in duration in milliseconds.
+ * @returns {number} Alpha in [0, 1].
+ */
 export function acquireAlpha(firstSeenMs, nowMs, fadeMs) {
   if (!Number.isFinite(firstSeenMs) || !(fadeMs > 0)) return 1;
   const elapsed = nowMs - firstSeenMs;
@@ -40,6 +77,17 @@ export function acquireAlpha(firstSeenMs, nowMs, fadeMs) {
   return elapsed / fadeMs;
 }
 
+/**
+ * Appends one bracket-style bounding box (four L-shaped corner segments only)
+ * to a path-like sink exposing moveTo(x, y) / lineTo(x, y). Designed so many
+ * boxes accumulate into a single Path2D for one batched stroke() — replacing
+ * the old per-box beginPath/stroke. Geometry matches the prior reticle exactly.
+ * @param {{moveTo: Function, lineTo: Function}} sink - Path2D or compatible recorder.
+ * @param {number} sx - Screen X centre of the box.
+ * @param {number} sy - Screen Y centre of the box.
+ * @param {number} halfW - Half-width of the box.
+ * @param {number} halfH - Half-height of the box.
+ */
 export function appendCornerBracket(sink, sx, sy, halfW, halfH) {
   const x0 = sx - halfW;
   const y0 = sy - halfH;
@@ -64,6 +112,13 @@ export function appendCornerBracket(sink, sx, sy, halfW, halfH) {
   sink.lineTo(x0, y1 - seg);
 }
 
+/**
+ * Resolves a detectable object's threat tier — the key into a theme's color
+ * ramp (civil/military/sea/space/vehicle). A layer-supplied `tier` wins;
+ * otherwise it derives from the coarse `type`. Drives per-tier box/card color.
+ * @param {{type?: string, tier?: string}} obj - Detectable object.
+ * @returns {string} Tier key.
+ */
 export function resolveTier(obj) {
   if (obj && obj.tier) return obj.tier;
   const t = obj && obj.type;
@@ -73,6 +128,16 @@ export function resolveTier(obj) {
   return 'civil';
 }
 
+/**
+ * Computes the geometry of a two-tier label "card": overall width/height plus
+ * the text baselines, sized so the second line and its descenders always fit
+ * (the clipping bug in the throwaway spike). Pure layout — the renderer draws
+ * the rounded rect, accent bar, and text from these numbers.
+ * @param {string} primary - Bright first line (id/callsign).
+ * @param {string} secondary - Dim second line (class · metric); '' collapses to one line.
+ * @param {number} charWidth - Monospace glyph advance, px.
+ * @returns {{w: number, h: number, idBase: number, subBase: number, textX: number, hasSec: boolean}}
+ */
 export function measureLabelCard(primary, secondary, charWidth) {
   const padX = 6;
   const padY = 4;
@@ -94,6 +159,16 @@ export function measureLabelCard(primary, secondary, charWidth) {
   return { w, h, idBase, subBase, textX, hasSec };
 }
 
+/**
+ * Computes the geometry of a SINGLE-LINE track label: callsign (bright) followed
+ * on the same baseline by a dim altitude/metric micro-field. This is the
+ * persistent label — type is carried by the platform icon, not text — replacing
+ * the two-line card for the ambient majority of tracks.
+ * @param {string} primary - Callsign / id (bright).
+ * @param {string} micro - Short metric, e.g. flight level digits or '14kn' ('' = none).
+ * @param {number} charWidth - Monospace glyph advance for the primary text, px.
+ * @returns {{w: number, h: number, baseline: number, primaryX: number, microX: number, hasMicro: boolean}}
+ */
 export function measureTrackLabel(primary, micro, charWidth) {
   const padX = 6;
   const padY = 4;
@@ -115,6 +190,14 @@ export function measureTrackLabel(primary, micro, charWidth) {
   return { w, h, baseline, primaryX, microX, hasMicro };
 }
 
+/**
+ * Returns whether a screen-space card intersects any reserved UI rectangle.
+ * Touching edges are allowed; positive padding expands the exclusion gap.
+ * @param {{x:number,y:number,w:number,h:number}} rect - Candidate card rectangle.
+ * @param {Array<{x:number,y:number,w:number,h:number}>} obstacles - HUD rectangles.
+ * @param {number} [padding=0] - Additional separation in CSS pixels.
+ * @returns {boolean} True when the card would be covered by a HUD rectangle.
+ */
 export function rectIntersectsAny(rect, obstacles, padding = 0) {
   if (!rect || !Array.isArray(obstacles)) return false;
   return obstacles.some((obstacle) => obstacle
@@ -124,6 +207,18 @@ export function rectIntersectsAny(rect, obstacles, padding = 0) {
     && rect.y + rect.h + padding > obstacle.y);
 }
 
+/**
+ * Linear near/far interpolation matching Cesium's NearFarScalar — maps a camera
+ * distance to a scale, clamped to the near value when closer than `near` and the
+ * far value when beyond `far`. Lets the detection reticle track a billboard's
+ * on-screen size (which uses the same scaleByDistance curve).
+ * @param {number} distance - Camera-to-object distance, metres.
+ * @param {number} near - Near distance, metres.
+ * @param {number} nearValue - Scale at/under the near distance.
+ * @param {number} far - Far distance, metres.
+ * @param {number} farValue - Scale at/over the far distance.
+ * @returns {number} Interpolated scale.
+ */
 export function nearFarScale(distance, near, nearValue, far, farValue) {
   if (!(far > near)) return nearValue;
   if (distance <= near) return nearValue;

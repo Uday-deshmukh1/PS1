@@ -58,6 +58,11 @@ const COLOR_MUTED = Cesium.Color.fromCssColorString('#687581').withAlpha(0.48);
 
 const COLOR_OUTLINE = Cesium.Color.BLACK.withAlpha(0.25);
 
+/**
+ * Build GBFS endpoint URLs for a BCycle-hosted system.
+ * @param {string} systemId - BCycle system identifier (e.g. 'bcycle_boulder').
+ * @returns {{ stationInformationUrl: string, stationStatusUrl: string }}
+ */
 function buildBcycleUrls(systemId) {
   return {
     stationInformationUrl: `https://gbfs.bcycle.com/${systemId}/station_information.json`,
@@ -90,6 +95,12 @@ function bcycleEntry({ id, city, centerLat, centerLon, systemId, loadRadiusKm = 
   };
 }
 
+/**
+ * Raw registry of supported GBFS bikeshare cities.
+ * Each entry specifies the city center, load radius, GBFS feed URLs, and provider name.
+ * Entries using BCycle hosting are constructed via bcycleEntry() for brevity.
+ * @type {Object[]}
+ */
 const RAW_GBFS_CITY_REGISTRY = [
   {
     id: 'nyc-citibike',
@@ -364,6 +375,14 @@ const RAW_GBFS_CITY_REGISTRY = [
   }),
 ];
 
+/**
+ * Validate and normalize a raw GBFS city registry entry.
+ * Ensures required fields are present, URLs are HTTPS and match expected
+ * GBFS endpoint patterns, and coordinates are finite numbers.
+ * @param {Object} entry - Raw registry entry from RAW_GBFS_CITY_REGISTRY.
+ * @returns {Object} Normalized entry with validated fields and extracted hostnames.
+ * @throws {Error} If any required field is missing or invalid.
+ */
 function normalizeRegistryEntry(entry) {
   const id = String(entry?.id || '').trim().toLowerCase();
   const city = String(entry?.city || '').trim();
@@ -407,6 +426,11 @@ function normalizeRegistryEntry(entry) {
   };
 }
 
+/**
+ * Validated and deduplicated city registry, built at module load time.
+ * Throws if any entry fails validation or has a duplicate id.
+ * @type {Object[]}
+ */
 const GBFS_CITY_REGISTRY = (() => {
   const seen = new Set();
   return RAW_GBFS_CITY_REGISTRY.map((entry) => {
@@ -421,8 +445,9 @@ const GBFS_CITY_REGISTRY = (() => {
 
 const CITY_BY_ID = new Map(GBFS_CITY_REGISTRY.map((entry) => [entry.id, entry]));
 
+/** @type {Cesium.Viewer|null} Active Cesium viewer instance. */
 let _viewer = null;
-
+/** @type {Cesium.PointPrimitiveCollection|null} Primitive collection for station dots. */
 let _pointCollection = null;
 
 let _enabled = false;
@@ -435,24 +460,27 @@ let _altitudeGateEnabled = false;
 
 let _proximityGeneration = 0;
 
+/** @type {Set<string>} City ids currently considered in-range. */
 let _activeCityIds = new Set();
-
+/** @type {Map<string, { stationKeys: Set<string> }>} Per-city runtime tracking of rendered station keys. */
 let _cityRuntime = new Map();
 
+/** @type {Map<string, Map<string, Object>>} Cached station information per city (cityId -> stationId -> StationInfo). */
 let _stationInfoCache = new Map();
-
+/** @type {Map<string, { timestamp: number, statusMap: Map<string, Object> }>} Cached station status per city. */
 let _statusCache = new Map();
-
+/** @type {Map<string, { promise: Promise, controller: AbortController, generation: number }>} In-flight station info requests. */
 let _inFlightInfo = new Map();
-
+/** @type {Map<string, { promise: Promise, controller: AbortController, generation: number }>} In-flight station status requests. */
 let _inFlightStatus = new Map();
 
+/** @type {Map<string, Object>} Render records keyed by "cityId:stationId". */
 let _stationRenderMap = new Map();
-
+/** @type {Cesium.ScreenSpaceEventHandler|null} Click handler for station selection. */
 let _clickHandler = null;
-
+/** @type {string|null} Key of the currently selected station, or null. */
 let _selectedKey = null;
-
+/** @type {Cesium.Entity|null} Entity used to display the selected-station point highlight. */
 let _selectedEntity = null;
 
 let _count = 0;
@@ -467,6 +495,12 @@ let _error = null;
 
 let _limitWarned = false;
 
+/**
+ * Convert an upstream GBFS URL into a local proxy URL.
+ * The dev server proxies /api/gbfs/* to avoid CORS issues with third-party feeds.
+ * @param {string} upstreamUrl - Full HTTPS GBFS endpoint URL.
+ * @returns {string} Relative proxy URL.
+ */
 function toProxyUrl(upstreamUrl) {
   return `/api/gbfs/${encodeURIComponent(upstreamUrl)}`;
 }
@@ -481,6 +515,13 @@ function endLoading() {
   _loading = _loadingOps > 0;
 }
 
+/**
+ * Coerce a GBFS boolean field to a native boolean.
+ * GBFS feeds are inconsistent — some use booleans, others use 0/1 or strings.
+ * @param {*} value - Raw field value from GBFS JSON.
+ * @param {boolean} [fallback=true] - Default when value is null/undefined/unrecognized.
+ * @returns {boolean}
+ */
 function normalizeGbfsBool(value, fallback = true) {
   if (value == null) return fallback;
   if (typeof value === 'boolean') return value;
@@ -492,21 +533,45 @@ function normalizeGbfsBool(value, fallback = true) {
   return fallback;
 }
 
+/**
+ * Parse a value as a non-negative integer, returning fallback on failure.
+ * @param {*} value - Raw numeric value.
+ * @param {number|null} [fallback=null] - Returned when value is not a valid non-negative number.
+ * @returns {number|null}
+ */
 function toNonNegativeInteger(value, fallback = null) {
   const n = Number(value);
   if (!Number.isFinite(n) || n < 0) return fallback;
   return Math.round(n);
 }
 
+/**
+ * Build a globally unique render key for a station.
+ * @param {string} cityId - City identifier.
+ * @param {string} stationId - Station identifier within the city.
+ * @returns {string} Composite key in "cityId:stationId" format.
+ */
 function stationKey(cityId, stationId) {
   return `${cityId}:${stationId}`;
 }
 
+/**
+ * Get the camera's current altitude in meters above the ellipsoid.
+ * @param {Cesium.Viewer} viewer - Cesium viewer instance.
+ * @returns {number} Altitude in meters, or Infinity if unavailable.
+ */
 function getCameraAltitude(viewer) {
   const carto = viewer?.camera?.positionCartographic;
   return carto && Number.isFinite(carto.height) ? carto.height : Infinity;
 }
 
+/**
+ * Determine the lat/lon the camera is currently looking at.
+ * Prefers the center of the computed view rectangle; falls back to the
+ * camera's own cartographic position when the rectangle is unavailable.
+ * @param {Cesium.Viewer} viewer - Cesium viewer instance.
+ * @returns {{ lat: number, lon: number }|null} Center coordinates in degrees, or null.
+ */
 function getCameraCenterLatLon(viewer) {
 
   const rect = viewer?.camera?.computeViewRectangle?.(viewer.scene.globe?.ellipsoid);
@@ -529,6 +594,14 @@ function getCameraCenterLatLon(viewer) {
   return null;
 }
 
+/**
+ * Compute the great-circle distance between two points using the Haversine formula.
+ * @param {number} aLat - Latitude of point A in degrees.
+ * @param {number} aLon - Longitude of point A in degrees.
+ * @param {number} bLat - Latitude of point B in degrees.
+ * @param {number} bLon - Longitude of point B in degrees.
+ * @returns {number} Distance in kilometers.
+ */
 function haversineKm(aLat, aLon, bLat, bLon) {
   const toRad = (value) => value * Math.PI / 180;
   const dLat = toRad(bLat - aLat);
@@ -539,6 +612,13 @@ function haversineKm(aLat, aLon, bLat, bLon) {
   return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+/**
+ * Determine whether the layer should be active at the given camera altitude.
+ * Uses hysteresis (separate enter/exit thresholds) to avoid rapid toggling
+ * when the camera hovers near the activation boundary.
+ * @param {number} altitude - Camera altitude in meters.
+ * @returns {boolean} True if the layer should remain/become active.
+ */
 function shouldActivateAtAltitude(altitude) {
   if (!Number.isFinite(altitude)) {
     _altitudeGateEnabled = false;
@@ -554,6 +634,13 @@ function shouldActivateAtAltitude(altitude) {
   return _altitudeGateEnabled;
 }
 
+/**
+ * Determine which cities are close enough to the camera to warrant loading.
+ * Compares haversine distance from the camera center to each city's center
+ * against the city's configured load radius.
+ * @param {{ lat: number, lon: number }} center - Camera center in degrees.
+ * @returns {Set<string>} Set of city ids currently within load range.
+ */
 function computeInRangeCities(center) {
   const active = new Set();
   if (!center) return active;
@@ -567,6 +654,13 @@ function computeInRangeCities(center) {
   return active;
 }
 
+/**
+ * Extract the stations array from a GBFS JSON payload.
+ * Handles multiple response shapes: { data: { stations: [...] } },
+ * { data: [...] }, and nested objects with a stations sub-key.
+ * @param {Object} payload - Parsed GBFS JSON response.
+ * @returns {Object[]} Array of raw station objects (may be empty).
+ */
 function extractStationsArray(payload) {
   const data = payload?.data;
   if (Array.isArray(data?.stations)) return data.stations;
@@ -580,6 +674,14 @@ function extractStationsArray(payload) {
   return [];
 }
 
+/**
+ * Parse a GBFS station_information payload into a Map of station metadata.
+ * Handles field-name variations across different GBFS providers
+ * (station_id vs id, lat vs latitude, etc.). Stations with missing or
+ * invalid coordinates are silently skipped.
+ * @param {Object} payload - Parsed station_information.json response.
+ * @returns {Map<string, Object>} Map of stationId to station info objects.
+ */
 function parseStationInformation(payload) {
   const stations = extractStationsArray(payload);
   const stationMap = new Map();
@@ -606,6 +708,12 @@ function parseStationInformation(payload) {
   return stationMap;
 }
 
+/**
+ * Parse a GBFS station_status payload into a Map of real-time availability.
+ * @param {Object} payload - Parsed station_status.json response.
+ * @returns {Map<string, Object>} Map of stationId to status objects containing
+ *   bikesAvailable, docksAvailable, and operational flags.
+ */
 function parseStationStatus(payload) {
   const stations = extractStationsArray(payload);
   const statusMap = new Map();
@@ -630,6 +738,14 @@ function parseStationStatus(payload) {
   return statusMap;
 }
 
+/**
+ * Fetch and parse JSON from a GBFS endpoint via the local proxy.
+ * @param {string} upstreamUrl - Full HTTPS GBFS endpoint URL.
+ * @param {Object} [options]
+ * @param {AbortSignal} [options.signal] - Optional abort signal for cancellation.
+ * @returns {Promise<Object>} Parsed JSON payload.
+ * @throws {Error} On non-OK HTTP status or malformed JSON.
+ */
 async function fetchGbfsJson(upstreamUrl, { signal } = {}) {
   const response = await fetch(toProxyUrl(upstreamUrl), {
     method: 'GET',
@@ -648,6 +764,11 @@ async function fetchGbfsJson(upstreamUrl, { signal } = {}) {
   return payload;
 }
 
+/**
+ * Abort an in-flight GBFS request for a specific city and remove it from the map.
+ * @param {Map<string, { controller: AbortController }>} map - In-flight request map.
+ * @param {string} cityId - City whose request should be cancelled.
+ */
 function abortInFlight(map, cityId) {
   const entry = map.get(cityId);
   if (!entry) return;
@@ -664,6 +785,16 @@ function abortAllInFlight() {
   for (const cityId of _inFlightStatus.keys()) abortInFlight(_inFlightStatus, cityId);
 }
 
+/**
+ * Load station information for a city. Returns cached data if available,
+ * deduplicates concurrent requests, and caches the result on success.
+ * Station info is static metadata (location, name, capacity) and is
+ * fetched once per city per session.
+ * @param {string} cityId - City identifier.
+ * @param {number} generation - Proximity generation to detect stale requests.
+ * @returns {Promise<Map<string, Object>>} Map of stationId to station info.
+ * @throws {Error} On unknown city, fetch failure, or empty station list.
+ */
 async function loadCityStationInfo(cityId, generation) {
   if (_stationInfoCache.has(cityId)) return _stationInfoCache.get(cityId);
   const inFlight = _inFlightInfo.get(cityId);
@@ -696,6 +827,15 @@ async function loadCityStationInfo(cityId, generation) {
   return promise;
 }
 
+/**
+ * Load real-time station status for a city (bike/dock counts, operational flags).
+ * Unlike station info, status is NOT served from cache — it is always re-fetched
+ * to keep availability data current. Concurrent requests are deduplicated.
+ * @param {string} cityId - City identifier.
+ * @param {number} generation - Proximity generation to detect stale requests.
+ * @returns {Promise<Map<string, Object>>} Map of stationId to status objects.
+ * @throws {Error} On unknown city or fetch failure.
+ */
 async function loadCityStationStatus(cityId, generation) {
   const inFlight = _inFlightStatus.get(cityId);
   if (inFlight) return inFlight.promise;
@@ -726,6 +866,14 @@ async function loadCityStationStatus(cityId, generation) {
   return promise;
 }
 
+/**
+ * Resolve the effective dock capacity for a station.
+ * Prefers the explicit capacity from station_information; falls back to
+ * bikes+docks from status data; uses DEFAULT_CAPACITY as last resort.
+ * @param {number|null} capacityFromInfo - Capacity from station_information, or null.
+ * @param {Object|null} status - Station status object with bikesAvailable/docksAvailable.
+ * @returns {number} Resolved capacity (always > 0).
+ */
 function resolveCapacity(capacityFromInfo, status) {
   const fromInfo = toNonNegativeInteger(capacityFromInfo);
   if (fromInfo && fromInfo > 0) return fromInfo;
@@ -738,6 +886,12 @@ function resolveCapacity(capacityFromInfo, status) {
   return DEFAULT_CAPACITY;
 }
 
+/**
+ * Map station capacity to a point pixel size using a sqrt scale.
+ * Larger-capacity stations render as bigger dots; clamped to [POINT_SIZE_MIN, POINT_SIZE_MAX].
+ * @param {number} capacity - Station dock capacity.
+ * @returns {number} Point size in pixels.
+ */
 function capacityToPixelSize(capacity) {
   const c = Math.max(1, Math.min(80, Number(capacity) || DEFAULT_CAPACITY));
 
@@ -746,6 +900,17 @@ function capacityToPixelSize(capacity) {
   return Math.max(POINT_SIZE_MIN, Math.min(POINT_SIZE_MAX, size));
 }
 
+/**
+ * Determine the display color for a station based on its availability ratio.
+ * - No status data: neutral gray.
+ * - Offline (not installed/renting/returning): muted gray.
+ * - >60% bikes available: green.
+ * - 30-60% bikes available: yellow.
+ * - <30% bikes available: red.
+ * @param {Object|null} status - Station status object.
+ * @param {number} capacity - Resolved station capacity.
+ * @returns {Cesium.Color} Color to apply to the station point.
+ */
 function statusToColor(status, capacity) {
   if (!status) return COLOR_NEUTRAL;
   if (!status.isInstalled || !status.isRenting || !status.isReturning) return COLOR_MUTED;
@@ -760,6 +925,12 @@ function statusToColor(status, capacity) {
   return COLOR_RED;
 }
 
+/**
+ * Build a multi-line text label for the selected station popup.
+ * Shows station name, availability counts, and any abnormal operational flags.
+ * @param {Object} record - Render record from _stationRenderMap.
+ * @returns {string} Newline-delimited source text for the selected host card.
+ */
 function buildSelectionLabel(record) {
   const stationName = String(record?.stationName || '').trim();
   const stationLabel = stationName || (record?.stationId ? `Station ${record.stationId}` : 'Station');
@@ -783,6 +954,12 @@ function buildSelectionLabel(record) {
   return lines.join('\n');
 }
 
+/**
+ * Build the protected selected-station entry from source-owned copy.
+ * @param {string} key Stable city/station composite key.
+ * @param {Object} record Bikeshare render record.
+ * @returns {Object|null}
+ */
 export function createBikeshareSelectedOverlayEntry(key, record) {
   const position = record?.point?.position;
   if (!key || !position) return null;
@@ -827,6 +1004,11 @@ function _clearSelection() {
   _overlayHost.clearSource(BIKESHARE_SELECTED_OVERLAY_SOURCE_ID);
 }
 
+/**
+ * Select a station by key: hides the original point primitive and adds a
+ * highlighted cyan entity plus a protected shared-host availability card.
+ * @param {string} key - Composite "cityId:stationId" key.
+ */
 function _selectStation(key) {
   _clearSelection();
 
@@ -857,6 +1039,12 @@ function _selectStation(key) {
   }
 }
 
+/**
+ * Install a screen-space click handler for station selection/deselection.
+ * Also registers a global keydown listener for Escape-to-deselect.
+ * Idempotent — does nothing if a handler is already installed.
+ * @param {Cesium.Viewer} viewer - Cesium viewer instance.
+ */
 function _installClickHandler(viewer) {
   if (_clickHandler) return;
 
@@ -885,6 +1073,12 @@ function _installClickHandler(viewer) {
   document.addEventListener('keydown', _onKeyDown);
 }
 
+/**
+ * Create a Cartesian3 position for a station, terrain-clamped when possible.
+ * Falls back to a fixed small height offset if terrain sampling is unsupported.
+ * @param {Object} station - Station info object with lat/lon.
+ * @returns {Cesium.Cartesian3|null} World position, or null if coordinates are invalid.
+ */
 function createStationPosition(station) {
   const lon = Number(station?.lon);
   const lat = Number(station?.lat);
@@ -903,6 +1097,11 @@ function createStationPosition(station) {
   return Cesium.Cartesian3.fromDegrees(lon, lat, height);
 }
 
+/**
+ * Get or create the runtime tracking object for a city.
+ * @param {string} cityId - City identifier.
+ * @returns {{ stationKeys: Set<string> }} City runtime object.
+ */
 function ensureCityRuntime(cityId) {
   if (_cityRuntime.has(cityId)) return _cityRuntime.get(cityId);
   const runtime = { stationKeys: new Set() };
@@ -910,6 +1109,13 @@ function ensureCityRuntime(cityId) {
   return runtime;
 }
 
+/**
+ * Ensure point primitives exist for all stations in a city.
+ * Creates new points for stations not yet rendered; skips existing ones.
+ * Respects the MAX_TOTAL_POINTS global cap to prevent GPU overload.
+ * @param {string} cityId - City identifier.
+ * @param {Map<string, Object>} stationMap - Parsed station info map for the city.
+ */
 function ensureCityPoints(cityId, stationMap) {
 
   governorRequestRender('bikeshare-points');
@@ -922,6 +1128,7 @@ function ensureCityPoints(cityId, stationMap) {
       continue;
     }
 
+    // Enforce global point cap
     if (_stationRenderMap.size >= MAX_TOTAL_POINTS) {
       if (!_limitWarned) {
         _limitWarned = true;
@@ -965,6 +1172,11 @@ function ensureCityPoints(cityId, stationMap) {
   _count = _stationRenderMap.size;
 }
 
+/**
+ * Remove all rendered point primitives for a city and clean up runtime state.
+ * Also clears any active selection if it belongs to this city.
+ * @param {string} cityId - City identifier to remove.
+ */
 function removeCityPoints(cityId) {
   const runtime = _cityRuntime.get(cityId);
   if (!runtime) return;
@@ -984,6 +1196,13 @@ function removeCityPoints(cityId) {
   _count = _stationRenderMap.size;
 }
 
+/**
+ * Apply real-time status data to rendered station points for a city.
+ * Updates each point's color (availability ratio) and pixel size (capacity),
+ * and refreshes the render record's cached availability fields.
+ * @param {string} cityId - City identifier.
+ * @param {Map<string, Object>} statusMap - Parsed station status map.
+ */
 function applyStatusToPoints(cityId, statusMap) {
   governorRequestRender('bikeshare-status');
   const runtime = _cityRuntime.get(cityId);
@@ -1008,6 +1227,12 @@ function applyStatusToPoints(cityId, statusMap) {
   }
 }
 
+/**
+ * Build a compact HUD detection ID string for a station.
+ * Truncates long names to 24 chars for readability.
+ * @param {Object} record - Render record from _stationRenderMap.
+ * @returns {string} Formatted label like "Station Name [5/20]".
+ */
 function buildDetectionId(record) {
   const bikes = Number.isFinite(record.bikesAvailable) ? record.bikesAvailable : '?';
   const capacity = Number.isFinite(record.capacity) ? record.capacity : '?';
@@ -1018,6 +1243,15 @@ function buildDetectionId(record) {
   return `🚲 ${short} [${bikes}/${capacity}]`;
 }
 
+/**
+ * Collect a sampled subset of visible stations for HUD detection overlay rendering.
+ * Uses a deterministic stride pattern controlled by options.seed and options.maxCount
+ * to avoid overcrowding the HUD while still providing broad coverage.
+ * @param {Object} [options]
+ * @param {number} [options.maxCount] - Maximum number of detectable objects to return.
+ * @param {number} [options.seed] - Seed for deterministic stride offset selection.
+ * @returns {Array<{ position: Cesium.Cartesian3, id: string, type: string, skipLabel: boolean }>}
+ */
 function collectDetectableStations(options = {}) {
   if (!_enabled || !_pointCollection || !_pointCollection.show || _stationRenderMap.size === 0) return [];
 
@@ -1052,6 +1286,10 @@ function collectDetectableStations(options = {}) {
   return result;
 }
 
+/**
+ * Fully deactivate a single city: abort pending fetches and remove rendered points.
+ * @param {string} cityId - City identifier to deactivate.
+ */
 function deactivateCity(cityId) {
   governorRequestRender('bikeshare-deactivate');
   abortInFlight(_inFlightInfo, cityId);
@@ -1065,6 +1303,13 @@ function deactivateAllCities() {
   _activeCityIds.clear();
 }
 
+/**
+ * Activate a city: fetch station info, create point primitives, fetch status,
+ * and apply availability colors. Checks generation at each async boundary
+ * to bail out if the proximity context has changed.
+ * @param {string} cityId - City identifier to activate.
+ * @param {number} generation - Proximity generation at time of invocation.
+ */
 async function activateCity(cityId, generation) {
   if (!_enabled || !_activeCityIds.has(cityId)) return;
 
@@ -1096,6 +1341,12 @@ async function activateCity(cityId, generation) {
   }
 }
 
+/**
+ * Core proximity check: determines which cities are in camera range at the
+ * current altitude, deactivates out-of-range cities, and activates newly
+ * in-range ones. Increments the generation counter to invalidate stale work.
+ * @returns {Promise<void>}
+ */
 async function runProximityCheck() {
   if (!_enabled || !_viewer) return;
 
@@ -1144,6 +1395,12 @@ function onCameraChanged() {
   scheduleProximityCheck();
 }
 
+/**
+ * Bikeshare data layer object, conforming to the God's Eye View layer interface.
+ * Manages lifecycle (init/enable/disable/update) and provides detection and
+ * stats hooks for the HUD and UI systems.
+ * @type {Object}
+ */
 const bikeshareLayer = {
   id: 'bikeshare',
   name: 'Bikeshare',
@@ -1151,6 +1408,12 @@ const bikeshareLayer = {
   source: 'GBFS',
   updateInterval: STATUS_POLL_MS,
 
+  /**
+   * Initialize the bikeshare layer. Creates the point primitive collection,
+   * resets all internal state, and installs the click handler.
+   * Called once during app bootstrap.
+   * @param {Cesium.Viewer} viewer - Cesium viewer instance.
+   */
   init(viewer) {
     _viewer = viewer;
     _pointCollection = new Cesium.PointPrimitiveCollection({
@@ -1192,6 +1455,11 @@ const bikeshareLayer = {
     console.log(`[Data:Bikeshare] Initialized with ${GBFS_CITY_REGISTRY.length} cities`);
   },
 
+  /**
+   * Enable the bikeshare layer. Shows points, attaches the camera listener,
+   * and triggers an initial proximity check.
+   * @param {Cesium.Viewer} viewer - Cesium viewer instance.
+   */
   enable(viewer) {
     _enabled = true;
     _error = null;
@@ -1211,6 +1479,11 @@ const bikeshareLayer = {
     restoreSpriteOrder(viewer);
   },
 
+  /**
+   * Disable the bikeshare layer. Hides points, removes event listeners,
+   * aborts all pending fetches, and tears down all city data.
+   * @param {Cesium.Viewer} viewer - Cesium viewer instance.
+   */
   disable(viewer) {
     _enabled = false;
     _proximityGeneration++;
@@ -1241,6 +1514,12 @@ const bikeshareLayer = {
     _loadingOps = 0;
   },
 
+  /**
+   * Periodic update tick — re-fetches station status for all active cities
+   * and refreshes point colors/sizes. Called by the layer manager at
+   * STATUS_POLL_MS intervals.
+   * @returns {Promise<void>}
+   */
   async update() {
     if (!_enabled || _activeCityIds.size === 0) return;
 
@@ -1262,10 +1541,19 @@ const bikeshareLayer = {
     if (_count > 0) _lastUpdate = Date.now();
   },
 
+  /**
+   * Return a sampled array of detectable station objects for HUD overlay rendering.
+   * @param {Object} [options] - Sampling options (maxCount, seed).
+   * @returns {Array<{ position: Cesium.Cartesian3, id: string, type: string, skipLabel: boolean }>}
+   */
   getDetectableObjects(options = {}) {
     return collectDetectableStations(options);
   },
 
+  /**
+   * Return current layer statistics for the UI status display.
+   * @returns {{ count: number, lastUpdate: number|null, loading: boolean, loadingLabel?: string, error?: string }}
+   */
   getStats() {
     const stats = {
       count: _count,
@@ -1306,6 +1594,10 @@ const bikeshareLayer = {
   },
 };
 
+/**
+ * Global keydown handler — deselects the current station on Escape.
+ * @param {KeyboardEvent} e - Keyboard event.
+ */
 function _onKeyDown(e) {
   if (e.key === 'Escape' && _selectedKey) {
     _clearSelection();

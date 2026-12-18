@@ -75,6 +75,25 @@ export async function settleUserFacingContextAction({ operation, onFailure, fals
 
 export const CONTEXT_ENTRY_LAYER_IDS = Object.freeze(['military-awareness', 'rocket-launches']);
 
+/**
+ * Leave a Context transaction: publish the settled coordination flag, then
+ * re-run the owner's context funnel so every SETTLE-GATED consumer sees the
+ * final state.
+ *
+ * That second half is load-bearing. Consumers gated on `!_contextModeChanging`
+ * — the Contacts detection override among them — deliberately no-op while a
+ * transaction is in flight, so a path that mutates `_contextMode` mid-flight and
+ * then merely drops the flag leaves them holding the pre-transaction state
+ * forever. (Field case: destroying a Contacts dependency layer exited the
+ * session but left detection forced on.)
+ *
+ * A nested scope handing control back to a still-running outer transaction has
+ * settled nothing, so the funnel only runs on a real settle.
+ *
+ * @param {{_contextModeChanging?: boolean, _syncContextModeButtons?: () => void}} owner
+ * @param {boolean} [changing=false] Flag state to publish.
+ * @returns {void}
+ */
 export function settleContextModeChange(owner, changing = false) {
   if (!owner) return;
   const wasChanging = Boolean(owner._contextModeChanging);
@@ -82,6 +101,15 @@ export function settleContextModeChange(owner, changing = false) {
   if (wasChanging && !owner._contextModeChanging) owner._syncContextModeButtons?.();
 }
 
+/**
+ * Run an asynchronous Context transition while preserving the caller's prior
+ * coordination state. This matters during teardown: restoration notifications
+ * must remain suppressed only for the duration of the restore, not forever.
+ *
+ * @param {{_contextModeChanging?: boolean}} owner Context coordinator.
+ * @param {() => Promise<*>|*} operation Transition work.
+ * @returns {Promise<*>} The operation result.
+ */
 export async function runWithContextModeChanging(owner, operation) {
   const wasChanging = Boolean(owner?._contextModeChanging);
   owner._contextModeChanging = true;
@@ -92,6 +120,18 @@ export async function runWithContextModeChanging(owner, operation) {
   }
 }
 
+/**
+ * Decide whether a manual Data Layer change should hand control away from the
+ * active Context mode. User-enabled layers are additive and keep the active
+ * mode running. Manually disabling one of the mode's dependencies requests
+ * exit; programmatic dependency changes remain allowed.
+ *
+ * @param {object} input Context and layer-change state.
+ * @param {string|null} input.contextMode Active Context mode.
+ * @param {boolean} input.globalContextEnabled Whether the neutral/Contacts shell is enabled.
+ * @param {object|null} input.change DataLayerManager visibility notification.
+ * @returns {boolean} Whether the active Context bundle should be disabled.
+ */
 export function shouldExitContextForLayerChange({ contextMode, globalContextEnabled, change }) {
   if (
     change?.type !== 'visibility'
@@ -109,6 +149,11 @@ export function shouldExitContextForLayerChange({ contextMode, globalContextEnab
   return Boolean(contextMode && dependencies.has(change.layerId));
 }
 
+/**
+ * Return the only layers allowed while a Context mode is being activated.
+ * @param {string|null} contextMode Context mode or neutral shell.
+ * @returns {Set<string>} Allowed layer identifiers.
+ */
 export function contextAllowedLayerIds(contextMode) {
   return new Set([
     ...(CONTEXT_DEPENDENCIES[contextMode] || ['military-awareness']),
@@ -116,6 +161,14 @@ export function contextAllowedLayerIds(contextMode) {
   ]);
 }
 
+/**
+ * Decide whether an accepted intent or pre-transition notification represents a user-owned
+ * Context entry whose pre-entry state must be captured. Internal programmatic,
+ * dependency, and restoration enables must never create or replace a user
+ * restoration snapshot.
+ * @param {object|null} change DataLayerManager visibility notification.
+ * @returns {boolean} Whether the Context session should capture now.
+ */
 export function shouldCaptureContextSession(change) {
   return Boolean(
     ['visibility-requested', 'visibility-will-change'].includes(change?.type)
@@ -136,6 +189,21 @@ export function shouldDeferContextEntryDuringClear({ change, clearInFlight }) {
   );
 }
 
+/**
+ * Bookkeep a user-owned layer change against the active Context session so
+ * exit restoration can honor layers the user added mid-session. Two rules
+ * keep restoration exact:
+ *  - Context ENTRY layers are never recorded — they own the session and must
+ *    not survive their own exit.
+ *  - The allowed set is judged against the EFFECTIVE mode (a mode still being
+ *    entered counts), because the entry layer's own enable event lands before
+ *    the mode is committed.
+ * @param {object} input Session and change state.
+ * @param {{userAdded: Set<string>, userRemoved?: Set<string>}|null} input.snapshot Active session snapshot.
+ * @param {object|null} input.change DataLayerManager visibility notification.
+ * @param {string|null} [input.effectiveContextMode] Committed or entering mode.
+ * @returns {boolean} Whether the snapshot's userAdded set was modified.
+ */
 export function recordContextSessionUserChange({ snapshot, change, effectiveContextMode = null }) {
   if (
     !snapshot?.userAdded
@@ -165,6 +233,16 @@ export function recordContextSessionUserChange({ snapshot, change, effectiveCont
   return removedAddition;
 }
 
+/**
+ * Return the authoritative layer set for a new Context snapshot. When a prior
+ * session is still restoring, the settled restore target is authoritative;
+ * reading the manager mid-restore would capture a partial, order-dependent set.
+ * @param {Iterable<string>} currentEnabledLayerIds Manager state at capture time.
+ * @param {Iterable<string>|null} restoringLayerIds Pending restore target, if any.
+ * @param {Iterable<string>} excludeLayerIds Entry-layer intents that were
+ * already published synchronously but did not exist before this session.
+ * @returns {Set<string>} Detached pre-entry layer set.
+ */
 export function contextSnapshotLayerIds(
   currentEnabledLayerIds,
   restoringLayerIds = null,
@@ -175,6 +253,15 @@ export function contextSnapshotLayerIds(
   return snapshot;
 }
 
+/**
+ * Block layers that would mix unrelated live/current data into Space Missions.
+ * The manager calls this before lifecycle work so a refused layer never starts.
+ * @param {object} input Current mode and requested visibility transition.
+ * @param {string|null} input.contextMode Active Context mode.
+ * @param {object|null} input.change Requested visibility transition.
+ * @param {string|null} [input.layerName] User-facing layer name.
+ * @returns {string|null} Honest user-facing refusal reason, or null when allowed.
+ */
 export function contextLayerEnableBlockReason({ contextMode, change, layerName = null }) {
   if (
     contextMode !== 'space-missions'
@@ -187,6 +274,15 @@ export function contextLayerEnableBlockReason({ contextMode, change, layerName =
   return `Space Missions isolates replay data. Exit the mode to enable ${label}.`;
 }
 
+/**
+ * Resolve who owns a cancelled direct Space Missions entry. A newer ON keeps
+ * the entry shell reserved for its replacement transaction; every other
+ * cancellation must roll back the isolated pre-entry session.
+ *
+ * @param {object} input Cancellation and current manager intent state.
+ * @param {object|null} input.change Manager visibility notification.
+ * @returns {'ignore'|'replacement'|'restore'} Cancellation disposition.
+ */
 export function spaceMissionEntryCancellationDisposition({
   change,
 }) {
@@ -204,6 +300,12 @@ export function spaceMissionEntryCancellationDisposition({
   return 'restore';
 }
 
+/**
+ * Merge the pre-entry layer snapshot with layers the user enabled during the
+ * Context session so both survive restoration.
+ * @param {{enabledLayerIds?: Iterable<string>, userAdded?: Iterable<string>, userRemoved?: Iterable<string>}} snapshot Session snapshot.
+ * @returns {Set<string>} Layer identifiers to restore.
+ */
 export function contextRestoreLayerIds(snapshot = {}) {
   const restored = new Set([
     ...(snapshot.enabledLayerIds || []),
@@ -213,6 +315,19 @@ export function contextRestoreLayerIds(snapshot = {}) {
   return restored;
 }
 
+/**
+ * Cockpit entry belongs to the operational Contacts context bundle. A tracked
+ * aircraft alone is not sufficient: both observed-flight feeds must still be
+ * active so the cockpit's surrounding-contact picture is not presented as a
+ * complete context view when one source is disabled.
+ *
+ * @param {object} input Current context and dependency visibility.
+ * @param {string|null} input.contextMode Active Context mode.
+ * @param {boolean} input.contextModeChanging Whether the Context transaction is unsettled.
+ * @param {boolean} input.flightsEnabled Whether Live Flights is enabled.
+ * @param {boolean} input.militaryEnabled Whether Military Flights is enabled.
+ * @returns {boolean} Whether cockpit entry may be offered or activated.
+ */
 export function cockpitEntryAllowed({
   contextMode,
   contextModeChanging,
@@ -230,6 +345,16 @@ export const CONTEXT_MODE_VOICE_NAMES = Object.freeze({
   'space-missions': 'space-missions',
 });
 
+/**
+ * Name a context mode in the vocabulary the tools and the operator share.
+ * @param {string|null|undefined} internalMode Internal mode id.
+ * @param {object} [options]
+ * @param {string|null} [options.emptyAs='off'] What "no mode" is called. 'off'
+ *   for a state field that always names a mode; null where an absent value
+ *   means "none at all" (nothing is entering, there was no prior mode) and
+ *   calling it 'off' would assert something untrue.
+ * @returns {string|null} The shared word for this mode.
+ */
 export function contextModeWord(internalMode, { emptyAs = 'off' } = {}) {
   if (!internalMode) return emptyAs;
   return CONTEXT_MODE_VOICE_NAMES[internalMode] || internalMode;

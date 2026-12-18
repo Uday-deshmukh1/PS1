@@ -33,6 +33,7 @@ async function start() {
   process.env.GEV_LAUNCHER = 'pinokio';
   console.log('[Pinokio] Local-only launch.');
 
+  // Pinokio-global values. Vite snapshots process.env during configuration.
   const { createServer } = await loadViteFromCanonicalRoot();
   const server = await createServer({
     root: ROOT,

@@ -9,6 +9,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCE = path.join(ROOT, 'src', 'cameraVerbs.js');
 const TESTS = 'src/routeCinematics.test.mjs';
 
+/** @type {Array<{defect: string, from: string, to: string}>} */
 const MUTATIONS = [
   {
     defect: 'interrupt leaves the horizon tilted (round-1 behaviour)',

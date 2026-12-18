@@ -68,6 +68,11 @@ function aircraftRecessionFactorsResolved(cameraDistanceM, cameraHeightM, tuning
   return result;
 }
 
+/**
+ * Patch runtime taper tuning for evidence capture/A-B work.
+ * @param {Partial<typeof DEFAULT_AIRCRAFT_RECESSION_PARAMS>} [patch]
+ * @returns {typeof DEFAULT_AIRCRAFT_RECESSION_PARAMS}
+ */
 export function setAircraftRecessionParams(patch = {}) {
   const next = { ..._params };
   if (Number.isFinite(patch.startLimbRatio)) {
@@ -103,6 +108,7 @@ export function setAircraftRecessionParams(patch = {}) {
   return { ..._params };
 }
 
+/** @returns {typeof DEFAULT_AIRCRAFT_RECESSION_PARAMS} Current tuning. */
 export function getAircraftRecessionParams() {
   return _params;
 }
@@ -111,6 +117,14 @@ export function resetAircraftRecessionParams() {
   _params = { ...DEFAULT_AIRCRAFT_RECESSION_PARAMS };
 }
 
+/**
+ * Straight-line tangent distance from a camera above a spherical Earth to its
+ * geometric limb. The WGS84 semi-major radius is sufficient for a visual
+ * taper; the occluder remains the authoritative far-side visibility test.
+ * @param {number} cameraHeightM
+ * @param {number} [earthRadiusM]
+ * @returns {number}
+ */
 export function cameraLimbDistanceM(
   cameraHeightM,
   earthRadiusM = DEFAULT_AIRCRAFT_RECESSION_PARAMS.earthRadiusM,
@@ -119,6 +133,14 @@ export function cameraLimbDistanceM(
   return Math.sqrt(cameraHeightM * (2 * earthRadiusM + cameraHeightM));
 }
 
+/**
+ * Pure recession factors for one aircraft.
+ * @param {object} input
+ * @param {number} input.cameraDistanceM Sprite-to-camera distance.
+ * @param {number} input.cameraHeightM Camera height above the ellipsoid.
+ * @param {Partial<typeof DEFAULT_AIRCRAFT_RECESSION_PARAMS>} [params]
+ * @returns {{scale:number,alpha:number,limbRatio:number|null}}
+ */
 export function aircraftRecessionFactors({ cameraDistanceM, cameraHeightM }, params) {
   const tuning = resolvedParams(params);
   return aircraftRecessionFactorsResolved(
@@ -129,6 +151,24 @@ export function aircraftRecessionFactors({ cameraDistanceM, cameraHeightM }, par
   );
 }
 
+/**
+ * Production wire helper: compose base scale/alpha, focus emphasis, and limb
+ * recession into one deadband-gated billboard write site.
+ * @param {object} input
+ * @param {object} input.billboard
+ * @param {number} input.baseScale
+ * @param {number} input.baseAlpha
+ * @param {{withAlpha:(alpha:number)=>object}} input.baseColor
+ * @param {number} input.focusFactor
+ * @param {number} input.cameraDistanceM
+ * @param {number} input.cameraHeightM
+ * @param {Partial<typeof DEFAULT_AIRCRAFT_RECESSION_PARAMS>} [input.params]
+ *
+ * IMPORTANT: the returned object (including `factors`) is a module-owned
+ * mutable singleton. Consume every needed property before the next call;
+ * never retain it as a snapshot.
+ * @returns {{scale:number,alpha:number,scaleWrites:number,alphaWrites:number,factors:object}}
+ */
 export function applyAircraftBillboardTreatment({
   billboard,
   baseScale,
@@ -170,6 +210,16 @@ export function applyAircraftBillboardTreatment({
   return _treatmentResult;
 }
 
+/**
+ * Apply the already-composed aircraft alpha to an ambient glTF model without
+ * disturbing Cesium's existing MIX/colorBlendAmount presentation semantics.
+ * @param {object} input
+ * @param {object} input.model
+ * @param {{withAlpha:(alpha:number)=>object}} input.baseColor
+ * @param {number} input.alpha
+ * @param {Partial<typeof DEFAULT_AIRCRAFT_RECESSION_PARAMS>} [input.params]
+ * @returns {number} One when a color write occurred, otherwise zero.
+ */
 export function applyAircraftModelTreatment({ model, baseColor, alpha, params }) {
   const tuning = resolvedParams(params);
   if (!model || !baseColor || !Number.isFinite(alpha)) return 0;

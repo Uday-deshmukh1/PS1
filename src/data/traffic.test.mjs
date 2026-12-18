@@ -8,6 +8,12 @@ import trafficLayer, {
 } from './traffic.js';
 import { DataLayerManager, layerFeedState } from './manager.js';
 
+/**
+ * The app's live markers. Case-SENSITIVE on purpose: uppercase LIVE/GPS is
+ * how this UI asserts a real feed ("LIVE · TomTom flow", the old "initiating
+ * global GPS sync"), while lowercase "add TomTom key for live" names the
+ * remedy without claiming one.
+ */
 const LIVE_CLAIM = /\bLIVE\b|\bGPS\b|\breal[- ]?time\b/;
 
 test('a superseded flow fetch is not an outage', () => {

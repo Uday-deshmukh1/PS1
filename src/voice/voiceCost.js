@@ -2,6 +2,8 @@
 
 export const VOICE_MODEL_RATES_VERIFIED_ON = '2026-08-18';
 
+/** @typedef {'standard'|'mini'} VoiceModelTier */
+
 export const VOICE_MODELS = Object.freeze({
   standard: Object.freeze({
     tier: 'standard',
@@ -41,6 +43,17 @@ export const DEFAULT_VOICE_TIER = 'standard';
 
 export const VOICE_TIERS = Object.freeze(Object.keys(VOICE_MODELS));
 
+/**
+ * Map a requested tier name to its model entry, falling back to `standard`.
+ *
+ * Deliberately total: an unknown, empty, non-string, or hostile value resolves
+ * to the default rather than throwing, so a bad querystring degrades to the
+ * normal session instead of breaking the mic. Callers that need to know a
+ * fallback happened compare `entry.tier` to what they asked for.
+ *
+ * @param {unknown} tier
+ * @returns {{tier: VoiceModelTier, id: string, label: string, rates: object}}
+ */
 export function resolveVoiceModel(tier) {
 
   return isKnownVoiceTier(tier)
@@ -60,6 +73,20 @@ export function mostExpensiveVoiceModel() {
   );
 }
 
+/**
+ * Resolve the rate table for the model a session is ACTUALLY running on.
+ *
+ * The tier a client asked for is only a request: `OPENAI_REALTIME_MODEL` /
+ * `OPENAI_REALTIME_MODEL_MINI` can point a tier at any model id, so pricing by
+ * tier would silently mis-meter (and overrun the cap) whenever an override is
+ * set. Pricing by the id the server echoes back closes that gap.
+ *
+ * An unrecognised id bills at the most expensive known rates rather than
+ * guessing cheap — under-metering is what lets a cap be overrun.
+ *
+ * @param {unknown} modelId
+ * @returns {{tier: string, id: string, label: string, rates: object, recognized: boolean}}
+ */
 export function resolveVoiceModelById(modelId) {
   const id = typeof modelId === 'string' ? modelId.trim() : '';
   for (const entry of Object.values(VOICE_MODELS)) {
@@ -112,6 +139,26 @@ const nonNegative = (value) => {
   return Number.isFinite(n) && n > 0 ? n : 0;
 };
 
+/**
+ * Split one Realtime `response.done` usage object into billable token buckets.
+ *
+ * The Realtime usage shape reports per-modality detail with CACHED TOKENS
+ * INCLUDED in the modality totals, so uncached = modality − cached(modality).
+ *
+ * Older/partial payloads may omit `input_token_details` entirely. In that case
+ * the whole input is attributed to AUDIO, the most expensive modality. That
+ * deliberately over-estimates: for a spend cap the safe failure direction is
+ * stopping early, never billing past the cap because a field was missing.
+ *
+ * The same policy applies to PARTIAL detail objects, which are the subtler
+ * case: if `input_tokens` is 1000 but the only detail present is
+ * `text_tokens: 100`, the other 900 tokens are real and billed upstream.
+ * Counting only the named buckets would silently drop them and UNDER-meter —
+ * exactly the direction that lets a cap be overrun. Any aggregate-minus-details
+ * residual is therefore attributed to audio rates.
+ *
+ * @param {object|null|undefined} usage - `response.usage` from `response.done`.
+ */
 export function splitUsageTokens(usage) {
   const inDetails = usage?.input_token_details || null;
   const outDetails = usage?.output_token_details || null;
@@ -176,6 +223,13 @@ export function splitUsageTokens(usage) {
   };
 }
 
+/**
+ * Estimate the USD cost of one Realtime response's usage.
+ *
+ * @param {object|null|undefined} usage - `response.usage` from `response.done`.
+ * @param {object} rates - a `VOICE_MODELS[tier].rates` table (USD per 1M).
+ * @returns {number} USD, always finite and >= 0.
+ */
 export function estimateUsageCostUsd(usage, rates) {
   if (!usage || !rates) return 0;
   const t = splitUsageTokens(usage);
@@ -198,6 +252,26 @@ export function formatCostUsd(usd) {
   return `~$${n.toFixed(2)}`;
 }
 
+/**
+ * Accumulate per-response usage into a running session cost and latch the two
+ * threshold crossings.
+ *
+ * `response.done` usage is PER RESPONSE, not cumulative, so responses sum.
+ *
+ * Both crossings are independent one-shot latches: each fires on the first
+ * `record()` that carries the total at or past its threshold and never again,
+ * so one warning line is logged and the cap stop is requested exactly once —
+ * even though `record()` keeps being called while the session tears down.
+ *
+ * The model binding is fixed at construction and never changes: a tracker
+ * belongs to exactly one session, priced against the model that session is
+ * actually running on. Pass `modelId` (the id the server echoed back) when it
+ * is known — it outranks `tier`, because an env override can point a tier at a
+ * different model. `tier` alone is only used before a session exists.
+ *
+ * @param {{tier?: string, modelId?: string,
+ *          limits?: {warnUsd?: number, capUsd?: number}}} [options]
+ */
 export function createVoiceCostTracker(options = {}) {
   const model = options.modelId
     ? resolveVoiceModelById(options.modelId)
@@ -240,7 +314,10 @@ export function createVoiceCostTracker(options = {}) {
   return {
     model,
     limits,
-
+    /**
+     * Fold one response's usage into the session total.
+     * @param {object} usage - `response.usage`
+     */
     record(usage) {
       const usd = estimateUsageCostUsd(usage, model.rates);
       if (usd > 0) {

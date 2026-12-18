@@ -1,4 +1,31 @@
 #!/usr/bin/env node
+/**
+ * qa-firms.mjs — headless proof for the LIVE NASA FIRMS fires layer.
+ *
+ * Drives the REAL app in headless Chromium against a dev server with a
+ * FIRMS key (default :4420). The live section rides the proxy's 30-min disk
+ * cache (zero upstream quota risk per run); the degraded states are
+ * fabricated with request interception so they're deterministic.
+ *
+ *   (i)   LIVE — layer loads >1000 detections, no error, label 'LIVE ·',
+ *         /api/firms/status reports the key + transaction telemetry.
+ *   (ii)  CARDS — the shared world-overlay canvas reports painted FIRMS
+ *         entries and is non-blank at a fire cluster (detections LOD) AND at
+ *         global zoom (cell cards); aggregate cells expose no action target.
+ *   (iii) KEYLESS — /api/firms intercepted to 503 {error:'no_key'}:
+ *         stats.error 'KEY REQUIRED', zero fires, no crash.
+ *   (iv)  STALE — /api/firms intercepted to a stale:true payload with
+ *         fresh-enough detections: stats.stale true, error 'STALE · …',
+ *         fires still render (old data beats a wiped map).
+ *   (v)   ACTION (synthetic) — one deterministic intercepted detection's
+ *         accessible card selects exactly that stable fire and transfers the
+ *         camera through the shared UI navigation policy.
+ *
+ * Visual proof saved to qa-shots/ (gitignored).
+ *
+ * Run:  node scripts/qa-firms.mjs --url http://localhost:4420
+ * Exits non-zero on any FAIL. Does not commit anything.
+ */
 
 import puppeteer from 'puppeteer';
 import fs from 'node:fs';
@@ -135,6 +162,7 @@ async function bootAndEnable(page, { timeoutS = 45 } = {}) {
   }, timeoutS);
 }
 
+/** Teleport the camera (duck-typed cartographic — no Cesium global). */
 async function setView(page, lon, lat, height) {
   await page.evaluate((lo, la, h) => {
     const gev = window.__godsEyeView;
@@ -234,6 +262,8 @@ async function main() {
           + `painted=${det.painted} inkPx=${det.ink} @ strongest fire FRP ${strongest.frp}`);
         if (!(det.present && det.painted > 0 && det.ink > 500)) exitCode = 1;
         await page.screenshot({ path: path.join(SHOTS_DIR, 'firms-cards-detections.png') });
+
+        // Global LOD band starts at 9,000 km; its labelDistance is 12,000 km
 
         await setView(page, strongest.longitude, strongest.latitude, 10000000);
 

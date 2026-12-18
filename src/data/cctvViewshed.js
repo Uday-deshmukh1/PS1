@@ -9,11 +9,25 @@ const FILL_ALPHA_ACTIVE = 0.22;
 const LINE_ALPHA_IDLE = 0.85;
 const LINE_ALPHA_ACTIVE = 1.0;
 
+/**
+ * Stable hue (degrees, [0, 360)) for a camera's position in the id-sorted
+ * catalog. Golden-angle spacing keeps any local cluster of neighbor cameras
+ * visually separated; id-sorting makes the assignment deterministic across
+ * sessions for a stable catalog (design §3a, owner question Q4).
+ * @param {number} index - Camera index in the id-sorted catalog.
+ * @returns {number} Hue in degrees.
+ */
 export function cameraHue(index) {
   const i = Number.isFinite(index) ? Math.max(0, Math.floor(index)) : 0;
   return (i * GOLDEN_ANGLE_DEG) % 360;
 }
 
+/**
+ * Derived viewshed colors for a hue: translucent volume fills (idle/active)
+ * and wireframe line tints (idle/active), all in the same hue family.
+ * @param {number} hueDeg - Hue in degrees.
+ * @returns {{fill: Cesium.Color, fillActive: Cesium.Color, line: Cesium.Color, lineActive: Cesium.Color}}
+ */
 export function viewshedColors(hueDeg) {
   const hue = ((Number(hueDeg) % 360) + 360) % 360 / 360;
   return {
@@ -24,6 +38,16 @@ export function viewshedColors(hueDeg) {
   };
 }
 
+/**
+ * Flattens frustumCartesians positions into the raw vertex/index buffers of
+ * the frustum volume: vertex order [mount, tl, tr, br, bl]; 4 side faces from
+ * the apex + the far cap split into 2 triangles. Pure — this is the ONLY
+ * geometry definition (weld-by-construction with the wireframe, which draws
+ * its rays/cap from the same 5 Cartesians).
+ * @param {{mount: Cesium.Cartesian3, tl: Cesium.Cartesian3, tr: Cesium.Cartesian3,
+ *   br: Cesium.Cartesian3, bl: Cesium.Cartesian3}} positions - frustumCartesians shape.
+ * @returns {{positions: Float64Array, indices: Uint16Array}}
+ */
 export function frustumVolumeGeometryData(positions) {
   const pts = [positions.mount, positions.tl, positions.tr, positions.br, positions.bl];
   const flat = new Float64Array(15);
@@ -44,6 +68,16 @@ export function frustumVolumeGeometryData(positions) {
   return { positions: flat, indices };
 }
 
+/**
+ * Builds the translucent frustum-volume primitive for one camera.
+ * Synchronous (6 triangles — cheaper than the async geometry pipeline's
+ * bookkeeping), unlit flat color, both faces visible (the viewer is routinely
+ * inside or behind a cone), never pickable (clicks fall through to the
+ * billboard/wireframe/plane, whose pick semantics are established).
+ * @param {Object} positions - frustumCartesians shape (see frustumVolumeGeometryData).
+ * @param {Cesium.Color} color - Per-camera fill color (already alpha'd).
+ * @returns {Cesium.Primitive}
+ */
 export function createFrustumVolumePrimitive(positions, color) {
   const { positions: flat, indices } = frustumVolumeGeometryData(positions);
   const geometry = new Cesium.Geometry({

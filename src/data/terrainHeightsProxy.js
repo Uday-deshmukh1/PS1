@@ -6,10 +6,16 @@ export const TERRAIN_RETRY_BUDGET_MS = 10_000;
 
 export const TERRAIN_MAX_ATTEMPTS = 4;
 
+/** @param {number} ms */
 function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * Parse the proxy's `points=lon,lat;...` query parameter.
+ * @param {string|null|undefined} raw
+ * @returns {Array<[number, number]>|null}
+ */
 export function parseTerrainPoints(raw) {
   const text = String(raw || '').trim();
   if (!text) return null;
@@ -27,10 +33,15 @@ export function parseTerrainPoints(raw) {
   return points;
 }
 
+/**
+ * Canonical per-point cache key, matching the client's 5dp request format.
+ * @param {[number, number]} point lon/lat pair
+ */
 export function terrainPointKey([lon, lat]) {
   return `${lon.toFixed(TERRAIN_POINT_PRECISION)},${lat.toFixed(TERRAIN_POINT_PRECISION)}`;
 }
 
+/** @param {[number, number]} point */
 function canonicalTerrainPoint(point) {
   const key = terrainPointKey(point);
   return { key, point: key.split(',').map(Number) };
@@ -40,6 +51,12 @@ export function validTerrainResult(result) {
   return Boolean(result) && Number.isFinite(result.ellipsoid);
 }
 
+/**
+ * Convert Retry-After (delta-seconds or HTTP-date) to milliseconds.
+ * @param {string|null|undefined} value
+ * @param {number} nowMs
+ * @returns {number|null}
+ */
 export function terrainRetryAfterMs(value, nowMs = Date.now()) {
   const text = String(value ?? '').trim();
   if (!text) return null;
@@ -50,6 +67,16 @@ export function terrainRetryAfterMs(value, nowMs = Date.now()) {
   return Math.max(0, dateMs - nowMs);
 }
 
+/**
+ * Fetch one upstream chunk with jittered exponential backoff. Network errors,
+ * 429, and 5xx retry; other HTTP failures and malformed successes fail fast.
+ * Retry sleeps and retry attempts share a 10s budget after attempt one.
+ *
+ * Dependencies are injectable for deterministic offline tests.
+ * @param {Array<[number, number]>} points
+ * @param {object} [options]
+ * @returns {Promise<Array<object>>}
+ */
 export async function fetchTerrainChunkWithRetry(points, {
   fetchImpl = globalThis.fetch,
   sleep = defaultSleep,
@@ -108,6 +135,19 @@ export async function fetchTerrainChunkWithRetry(points, {
   throw lastError || new Error('terrain heights upstream retry budget exhausted');
 }
 
+/**
+ * Resolve a requested point batch against a per-point cache and a missing-only
+ * fetcher. Results are reconstructed by canonical key in exact request order,
+ * including duplicates. Stale values remain eligible only when refresh fails.
+ * If any position has no real height, return 502 with no fabricated result.
+ *
+ * @param {object} options
+ * @param {Array<[number, number]>} options.points
+ * @param {Map<string, {at:number, result:object}>} options.cache
+ * @param {(points:Array<[number, number]>)=>Promise<Array<object>>} options.fetchMissing
+ * @param {number} options.ttlMs
+ * @param {()=>number} [options.now]
+ */
 export async function resolveTerrainHeightRequest({
   points,
   cache,

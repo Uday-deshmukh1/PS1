@@ -87,6 +87,13 @@ function smoothFocusEmphasisResolved(current, target, elapsedMs, tuning) {
   return clamp(from + (to - from) * eased, tuning.dimFloor, 1);
 }
 
+/**
+ * Replace the runtime tuning values used by every focus consumer.
+ * Unknown keys are ignored so evidence-harness overrides cannot accidentally
+ * grow an undocumented rendering contract.
+ * @param {Partial<typeof DEFAULT_FOCUS_DEEMPHASIS_PARAMS>} [patch]
+ * @returns {typeof DEFAULT_FOCUS_DEEMPHASIS_PARAMS} Current normalized values.
+ */
 export function setFocusDeemphasisParams(patch = {}) {
   const next = { ..._params };
   if (Number.isFinite(patch.paddingPx)) next.paddingPx = Math.max(0, patch.paddingPx);
@@ -105,6 +112,7 @@ export function setFocusDeemphasisParams(patch = {}) {
   return { ..._params };
 }
 
+/** @returns {typeof DEFAULT_FOCUS_DEEMPHASIS_PARAMS} Current runtime tuning. */
 export function getFocusDeemphasisParams() {
   return _params;
 }
@@ -113,6 +121,23 @@ export function resetFocusDeemphasisParams() {
   _params = { ...DEFAULT_FOCUS_DEEMPHASIS_PARAMS };
 }
 
+/**
+ * Publish a focus target from the exact world position already cached by its
+ * tracking/render path. Callers must never re-derive a position here: a second
+ * propagation/dead-reckoning sample at a different frame phase recreates the
+ * tracked-target jitter class this service is designed to avoid.
+ *
+ * @param {object} input
+ * @param {string} input.ownerLayer
+ * @param {string|number} input.id
+ * @param {Cesium.Scene} input.scene
+ * @param {Cesium.Camera} input.camera
+ * @param {Cesium.Cartesian3} input.displayPosition Cached display position.
+ * @param {number} [input.widthPx=24] Projected visual width before padding.
+ * @param {number} [input.heightPx=24] Projected visual height before padding.
+ * @param {Partial<typeof DEFAULT_FOCUS_DEEMPHASIS_PARAMS>} [input.params]
+ * @returns {object|null} Published target, or null when it cannot be projected.
+ */
 export function publishFocusTargetFromCachedPosition({
   ownerLayer,
   id,
@@ -160,11 +185,26 @@ export function publishFocusTargetFromCachedPosition({
 
 const _focusAppearListeners = new Set();
 
+/**
+ * Notify on the null→set edge of the shared focus target. Consumers that
+ * self-suspend their per-frame focus work (e.g. CCTV's projection loop) use
+ * this single edge to re-arm; the set→null edge needs no event because the
+ * consumer's own loop is still running through the relax tail and
+ * self-stops via focusPassIsNeeded. (perf wave 1)
+ * @param {() => void} listener Called when a focus target is published after none existed.
+ * @returns {() => void} Unsubscribe.
+ */
 export function onFocusTargetAppear(listener) {
   _focusAppearListeners.add(listener);
   return () => _focusAppearListeners.delete(listener);
 }
 
+/**
+ * Clear the focus only when the caller still owns it. This prevents idle
+ * tracked-layer ticks from erasing a target just published by another layer.
+ * @param {string} [ownerLayer]
+ * @param {string|number|null} [id]
+ */
 export function clearFocusTarget(ownerLayer, id = null) {
   if (!_focusTarget) return;
   if (ownerLayer && _focusTarget.ownerLayer !== ownerLayer) return;
@@ -172,10 +212,28 @@ export function clearFocusTarget(ownerLayer, id = null) {
   _focusTarget = null;
 }
 
+/** @returns {object|null} The current shared focus target. */
 export function getFocusTarget() {
   return _focusTarget;
 }
 
+/**
+ * Pure focus decision for one ambient sprite.
+ *
+ * `previouslyCompeting` is state, not tuning: it expands the exit edge by
+ * `hysteresisPx` without moving the entry edge. Farther sprites dim fully;
+ * nearer treatment deliberately remains a runtime tuning choice.
+ *
+ * @param {{x:number,y:number}|null} spriteScreenPosition
+ * @param {number} spriteCameraDistance
+ * @param {object|null} target
+ * @param {Partial<typeof DEFAULT_FOCUS_DEEMPHASIS_PARAMS>} [params]
+ * @param {boolean} [previouslyCompeting=false]
+ * @param {number} [spriteHalfWidthPx=0] Ambient visual half-width.
+ * @param {number} [spriteHalfHeightPx=spriteHalfWidthPx] Ambient visual half-height.
+ * @param {boolean} [previouslyFarther=previouslyCompeting] Prior distance-side state.
+ * @returns {number} Target emphasis in [dimFloor, 1].
+ */
 export function focusTargetEmphasis(
   spriteScreenPosition,
   spriteCameraDistance,
@@ -199,11 +257,37 @@ export function focusTargetEmphasis(
   );
 }
 
+/**
+ * Pure time-based easing step. Attack means motion toward de-emphasis;
+ * release means restoration toward full emphasis.
+ * @param {number} current
+ * @param {number} target
+ * @param {number} elapsedMs
+ * @param {Partial<typeof DEFAULT_FOCUS_DEEMPHASIS_PARAMS>} [params]
+ * @returns {number}
+ */
 export function smoothFocusEmphasis(current, target, elapsedMs, params) {
   const tuning = resolvedParams(params);
   return smoothFocusEmphasisResolved(current, target, elapsedMs, tuning);
 }
 
+/**
+ * Advance one sprite's persistent focus state. The caller owns the eventual
+ * color write so focus can compose with freshness/horizon alpha at one site.
+ * @param {object} sprite Stable billboard/point primitive identity.
+ * @param {object} input
+ * @param {{x:number,y:number}|null} input.screenPosition
+ * @param {number} input.cameraDistance
+ * @param {number} input.nowMs
+ * @param {object|null} [input.target]
+ * @param {Partial<typeof DEFAULT_FOCUS_DEEMPHASIS_PARAMS>} [input.params]
+ * @param {number} [input.spriteHalfWidthPx=0]
+ * @param {number} [input.spriteHalfHeightPx=input.spriteHalfWidthPx]
+ *
+ * IMPORTANT: the returned object is a module-owned mutable singleton. Consume
+ * every needed property before the next call; never retain it as a snapshot.
+ * @returns {{factor:number, changed:boolean, transitioning:boolean,active:boolean,desired:number}}
+ */
 export function advanceSpriteFocus(sprite, {
   screenPosition,
   cameraDistance,
@@ -275,6 +359,20 @@ export function advanceSpriteFocus(sprite, {
   return _advanceResult;
 }
 
+/**
+ * Project and advance one world-anchored sprite using an owning layer's
+ * existing render pass.
+ * @param {object} sprite Stable primitive identity.
+ * @param {Cesium.Cartesian3} position Current cached/rendered world position.
+ * @param {Cesium.Scene} scene
+ * @param {Cesium.Camera} camera
+ * @param {number} nowMs
+ * @param {object|null} [target]
+ * @param {Partial<typeof DEFAULT_FOCUS_DEEMPHASIS_PARAMS>} [params]
+ * @param {number} [spriteHalfWidthPx=0]
+ * @param {number} [spriteHalfHeightPx=spriteHalfWidthPx]
+ * @returns {{factor:number, changed:boolean, transitioning:boolean,active:boolean,desired:number}}
+ */
 export function advanceProjectedSpriteFocus(
   sprite,
   position,
@@ -312,11 +410,25 @@ export function advanceProjectedSpriteFocus(
   });
 }
 
+/**
+ * A gated consumer must keep ticking until every previously dimmed sprite has
+ * returned to identity, even when no target remains.
+ * @param {object|null} target
+ * @param {number} activeCount Count of emphasis factors outside the 1.0 deadband.
+ * @returns {boolean}
+ */
 export function focusPassIsNeeded(target, activeCount) {
   return target !== null && target !== undefined
     || (Number.isFinite(activeCount) && activeCount > 0);
 }
 
+/**
+ * Match Cesium's shader-side NearFarScalar interpolation for rendered extents.
+ * Cesium interpolates against squared camera distance with a 0.2 exponent.
+ * @param {{near:number,nearValue:number,far:number,farValue:number}|null} scalar
+ * @param {number} cameraDistanceM
+ * @returns {number}
+ */
 export function nearFarScalarValueAtDistance(scalar, cameraDistanceM) {
   if (!scalar || !Number.isFinite(cameraDistanceM)) return 1;
   const nearSq = scalar.near * scalar.near;
@@ -348,6 +460,13 @@ export function forgetSpriteFocus(sprite) {
   if (sprite) _spriteStates.delete(sprite);
 }
 
+/**
+ * Deadband predicate shared by consumers' final alpha write sites.
+ * @param {number} currentAlpha
+ * @param {number} nextAlpha
+ * @param {Partial<typeof DEFAULT_FOCUS_DEEMPHASIS_PARAMS>} [params]
+ * @returns {boolean}
+ */
 export function focusAlphaNeedsWrite(currentAlpha, nextAlpha, params) {
   const tuning = resolvedParams(params);
   return !Number.isFinite(currentAlpha)

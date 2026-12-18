@@ -61,6 +61,17 @@ function parseArgs() {
   return opts;
 }
 
+/**
+ * Sample the equirectangular panorama at fractional pixel coords (u, v)
+ * using bilinear interpolation. Wraps horizontally for panorama continuity.
+ *
+ * @param {Buffer} buf  Raw RGB pixel buffer (3 bytes per pixel)
+ * @param {number} pW   Panorama width
+ * @param {number} pH   Panorama height
+ * @param {number} u    Fractional x coord [0, pW)
+ * @param {number} v    Fractional y coord [0, pH)
+ * @returns {[number, number, number]} RGB values [0-255]
+ */
 function sampleBilinear(buf, pW, pH, u, v) {
 
   u = ((u % pW) + pW) % pW;
@@ -124,6 +135,18 @@ const COMPASS_NAMES = {
   270: 'W', 285: 'WNW', 300: 'WNW2', 315: 'NW', 330: 'NNW', 345: 'NNW2',
 };
 
+/**
+ * @param {Buffer} panoBuf  Raw RGB panorama pixels
+ * @param {number} pW       Panorama width
+ * @param {number} pH       Panorama height
+ * @param {number} heading  Heading in degrees
+ * @param {number} pitch    Pitch in degrees
+ * @param {number} roll     Roll in degrees
+ * @param {number} focalPx  Focal length in pixels
+ * @param {number} outW     Output width
+ * @param {number} outH     Output height
+ * @returns {Buffer}        Raw RGB output buffer
+ */
 function renderView(panoBuf, pW, pH, heading, pitch, roll, focalPx, outW, outH) {
   const headingRad = heading * Math.PI / 180;
   const pitchRad = pitch * Math.PI / 180;

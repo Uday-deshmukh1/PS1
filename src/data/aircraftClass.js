@@ -52,6 +52,7 @@ const BIZJET = new Set([
   'SF50',
 ]);
 
+// ADS-B/adsb.lol for Predator/Reaper/Global Hawk-class airframes.
 const UAV = new Set([
   'Q1', 'Q4', 'Q9', 'MQ1', 'MQ4', 'MQ9', 'RQ4', 'TB2', 'SHDW', 'HERN',
 ]);

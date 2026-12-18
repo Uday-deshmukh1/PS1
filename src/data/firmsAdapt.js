@@ -1,5 +1,13 @@
 
 
+/**
+ * Map proxy fire records into internal fire records. Records with
+ * non-finite coordinates are skipped; `index` is the post-skip position
+ * (it keys pick ids and context-store ids, so it must stay sequential).
+ * `contextEntity`/`position` start null and are lazily filled by the layer.
+ * @param {?Array<Object>} records - /api/firms `fires` array.
+ * @returns {Array<Object>} Internal fire records.
+ */
 export function adaptFirmsRecords(records) {
   const fires = [];
   if (!Array.isArray(records)) return fires;
@@ -26,6 +34,12 @@ export function adaptFirmsRecords(records) {
   return fires;
 }
 
+/**
+ * Normalize FIRMS confidence to 0..1. VIIRS reports the categorical strings
+ * low/nominal/high (`l`/`n`/`h`); MODIS reports 0..100 numeric.
+ * @param {*} value - Raw confidence property.
+ * @returns {number} Confidence in 0..1.
+ */
 export function normalizeConfidence(value) {
   if (typeof value === 'string') {
     const text = value.trim().toLowerCase();
@@ -39,6 +53,14 @@ export function normalizeConfidence(value) {
   return Number.isFinite(numeric) ? clamp01(numeric / 100) : 0;
 }
 
+/**
+ * Parse acq_date ("YYYY-MM-DD") + acq_time (unpadded "HHMM", UTC) into epoch
+ * ms. Memoized per unique date:time pair — granule timestamps repeat heavily.
+ * @param {*} date - acq_date property.
+ * @param {*} time - acq_time property.
+ * @param {Map<string, number>} [cache] - Per-batch memo cache.
+ * @returns {number} Epoch milliseconds, or 0 when unparseable.
+ */
 export function parseAcquisitionMs(date, time, cache = new Map()) {
   if (typeof date !== 'string' || date.length < 10) return 0;
   const key = `${date}:${time ?? ''}`;
@@ -58,6 +80,11 @@ export function parseAcquisitionMs(date, time, cache = new Map()) {
   return ms;
 }
 
+/**
+ * Map sensor/instrument strings to a short display sensor name.
+ * @param {*} value - Raw instrument property.
+ * @returns {string}
+ */
 export function normalizeSensor(value) {
   const text = String(value || '').toUpperCase();
   if (text.includes('VIIRS')) return 'VIIRS';

@@ -84,6 +84,7 @@ function suffixVariants(norm) {
   return v;
 }
 
+/** @type {Array|null} flat entry list for listRegions() */
 let _entries = null;
 
 async function loadPackFile(base) {
@@ -157,6 +158,17 @@ function toResult(entry) {
   };
 }
 
+/**
+ * Look up a named natural/marine region.
+ * Case-insensitive; strips "the"; resolves common aliases ("Rockies" →
+ * "Rocky Mountains", "Sahara Desert" → "Sahara") and generic suffix variants
+ * ("X Mountains" ↔ "X Mts.", "X Peninsula" ↔ "X Pen.").
+ *
+ * @param {string} query e.g. "the Alps", "Rockies", "Gulf of Mexico"
+ * @returns {Promise<{name:string, featurecla:string, kind:'natural'|'marine',
+ *   polygons:Array<Array<[number,number]>>, bboxDiagonalKm:number,
+ *   areaKm2:number}|null>} largest-area match, or null when nothing matches.
+ */
 export async function findNaturalRegion(query) {
   const norm = normalizeName(query);
   if (!norm) return null;
@@ -170,6 +182,10 @@ export async function findNaturalRegion(query) {
   return null;
 }
 
+/**
+ * Diagnostics: every region in the pack (no geometry).
+ * @returns {Promise<Array<{name:string, featurecla:string, kind:string, areaKm2:number, bboxDiagonalKm:number}>>}
+ */
 export async function listRegions() {
   await loadIndex();
   return _entries.map((e) => ({
@@ -183,6 +199,14 @@ export async function listRegions() {
 
 export { normalizeName as _normalizeName };
 
+/**
+ * Ray-cast (even-odd) point-in-ring test. Ring = [[lon,lat], …], open or
+ * closed. Degenerate rings (<3 verts) are never containing.
+ * @param {Array<[number,number]>} ring
+ * @param {number} lat
+ * @param {number} lon
+ * @returns {boolean}
+ */
 export function pointInRing(ring, lat, lon) {
   if (!Array.isArray(ring) || ring.length < 3) return false;
   let inside = false;
@@ -196,6 +220,21 @@ export function pointInRing(ring, lat, lon) {
   return inside;
 }
 
+/**
+ * Resolve a natural-region OUTLINE ring for the annotation resolver's first
+ * rung. Stricter than `findNaturalRegion`: walks ALL entries sharing the
+ * matched name (duplicate names included — the US and Spanish "Sierra
+ * Nevada" both exist upstream) and returns the single ring that CONTAINS the
+ * geocoded anchor. Containment is simultaneously the disambiguator and the
+ * wrong-place guard: when no ring contains the anchor this returns null and
+ * the resolver's normal ladder continues unchanged.
+ *
+ * @param {string} query   The user's place ask (aliases/articles handled).
+ * @param {number} lat     Geocoded anchor latitude.
+ * @param {number} lon     Geocoded anchor longitude.
+ * @returns {Promise<{name:string, kind:'natural'|'marine', featurecla:string,
+ *   ring:Array<[number,number]>, areaKm2:number}|null>}
+ */
 export async function lookupNaturalRegionOutline(query, lat, lon) {
   const norm = normalizeName(query);
   if (!norm || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;

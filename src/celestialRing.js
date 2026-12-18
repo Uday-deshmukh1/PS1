@@ -91,6 +91,16 @@ export function isCelestialRingStyleSupported(styleName) {
   return styleName === 'normal';
 }
 
+/**
+ * Resolve a screen-space direction angle. Canvas Y grows downward, so camera-up
+ * is inverted. When the celestial vector points almost directly into/out of the
+ * camera, retain the prior stable bearing and fade the marker.
+ *
+ * @param {number} rightComponent - Dot(direction, camera.rightWC).
+ * @param {number} upComponent - Dot(direction, camera.upWC).
+ * @param {number} lastAngle - Previous stable angle in radians.
+ * @returns {{angle:number, opacity:number, stable:boolean}}
+ */
 export function celestialScreenAngle(rightComponent, upComponent, lastAngle = 0) {
   const planeLength = Math.hypot(rightComponent, upComponent);
   if (!Number.isFinite(planeLength) || planeLength < CELESTIAL_PLANE_EPSILON) {
@@ -107,6 +117,20 @@ export function celestialScreenAngle(rightComponent, upComponent, lastAngle = 0)
   };
 }
 
+/**
+ * Test whether a projected Earth disc is completely inside the shared keyhole.
+ * The different enter/exit clearances provide hysteresis while zooming.
+ *
+ * @param {object} geometry
+ * @param {number} geometry.earthCenterX
+ * @param {number} geometry.earthCenterY
+ * @param {number} geometry.earthRadius
+ * @param {number} geometry.keyholeCenterX
+ * @param {number} geometry.keyholeCenterY
+ * @param {number} geometry.keyholeRadius
+ * @param {boolean} wasVisible
+ * @returns {boolean}
+ */
 export function isFullGlobeInsideKeyhole(geometry, wasVisible = false) {
   const {
     earthCenterX,
@@ -138,6 +162,17 @@ export function earthDiscScreenRadius(cameraDistance, viewportHeight, fovy) {
   return Number.isFinite(radius) && radius > 0 ? radius : null;
 }
 
+/**
+ * Project the visible Earth disc into viewport coordinates.
+ * Shared by full-globe UI treatments that must agree on visual containment.
+ *
+ * @param {object} viewer - Cesium Viewer-like object.
+ * @param {number} width - Viewport width in CSS pixels.
+ * @param {number} height - Viewport height in CSS pixels.
+ * @param {object} [scratchCenter] - Reusable Cesium Cartesian2 result.
+ * @param {object} [scratchToCenter] - Reusable Cesium Cartesian3 result.
+ * @returns {object|null}
+ */
 export function projectEarthDiscToViewport(
   viewer,
   width,
@@ -259,7 +294,10 @@ function drawMoonHaze(ctx, cx, cy, radius, angle) {
 }
 
 export class CelestialRing {
-
+  /**
+   * @param {Cesium.Viewer} viewer
+   * @param {{enabled?:boolean,onAutoDisable?:Function}} [options]
+   */
   constructor(viewer, { enabled = true, onAutoDisable = null } = {}) {
     this.viewer = viewer;
     this.enabled = !!enabled;
@@ -358,6 +396,12 @@ export class CelestialRing {
     return !!disc && isFullGlobeInsideKeyhole(disc, false);
   }
 
+  /**
+   * Fly outward to the full-globe composition used by the celestial ring while
+   * preserving the hemisphere currently beneath the camera.
+   * @param {{duration?:number}} [options]
+   * @returns {boolean} Whether a valid camera flight was started.
+   */
   focusFullGlobe({ duration = 2.4 } = {}) {
     const canvas = this.viewer.scene.canvas;
     const height = canvas.clientHeight || canvas.height;

@@ -14,6 +14,11 @@ import {
 import { SCENE_RECIPES } from './recipes.js';
 import { LAYER_STATE_REGISTRY } from '../data/layerState.js';
 
+/**
+ * Every key each layer publishes from getParams() — the exact surface
+ * _captureLayerStates() snapshots into a shot.
+ * @returns {Map<string, string[]>} layer source file → published param keys
+ */
 function sweepLayerParamKeys() {
   const byFile = new Map();
   const dataDir = new URL('../data/', import.meta.url);

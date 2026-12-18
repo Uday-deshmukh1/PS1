@@ -1,11 +1,25 @@
 const clean = (value) => String(value || '').trim();
 
+/**
+ * Decide which map provider can deliver the best startup experience.
+ * @param {{googleApiKey?: string, cesiumToken?: string}} credentials
+ * @returns {'google-direct'|'google-ion'|'osm'}
+ */
 export function selectMapStartupRoute({ googleApiKey = '', cesiumToken = '' } = {}) {
   if (clean(googleApiKey)) return 'google-direct';
   if (clean(cesiumToken)) return 'google-ion';
   return 'osm';
 }
 
+/**
+ * Load Google Photorealistic 3D Tiles through direct Google access when
+ * configured, otherwise through Cesium ion's hosted Google asset. If the
+ * direct request fails and an ion token is available, ion is the recovery path.
+ *
+ * @param {object} Cesium
+ * @param {{googleApiKey?: string, cesiumToken?: string}} credentials
+ * @returns {Promise<{tileset: object|null, route: 'google-direct'|'google-ion'|'osm', errors: Error[]}>}
+ */
 export async function loadPhotorealisticTileset(
   Cesium,
   { googleApiKey = '', cesiumToken = '' } = {},

@@ -167,6 +167,20 @@ export function relativeBearing(bearing, heading) {
   return ((normalizeHeading(bearing) - normalizeHeading(heading) + 540) % 360) - 180;
 }
 
+/**
+ * Resolve which flight layer owns the cockpit's tracked aircraft.
+ *
+ * Both layers can briefly describe a tracked aircraft during a cross-layer
+ * handoff, so the viewer's normalized tracked identity (`gevTrackedId`) is the
+ * tie-breaker — the same rule `militaryAwareness.currentTrackedFlightSubject`
+ * uses. Layer precedence remains the fallback when no normalized identity is
+ * available, so tracking paths that never stamp one keep working.
+ * @param {object} [options] Candidate descriptors and the tracked identity.
+ * @param {object|null} [options.civilian] `flightsLayer.getTrackedInfo()` result.
+ * @param {object|null} [options.military] `militaryFlightsLayer.getTrackedInfo()` result.
+ * @param {string} [options.trackedId] Normalized `<layerId>:<icao24>` tracked identity.
+ * @returns {object|null} The owning layer's info stamped with its `layerId`.
+ */
 export function resolveTrackedAircraftInfo({
   civilian = null,
   military = null,
@@ -186,6 +200,20 @@ export function resolveTrackedAircraftInfo({
   return candidates[0];
 }
 
+/**
+ * Decide how the cockpit Contact panel renders the current context snapshot.
+ *
+ * The panel hosts its own PREVIOUS/NEXT controls, so its visibility can only
+ * depend on whether a snapshot exists — never on which subject that snapshot
+ * happens to describe. Anything else strands the operator the moment NEXT
+ * lands on a contact that is not the tracked aircraft.
+ * @param {object} [options] Resolver inputs.
+ * @param {object|null} [options.snapshot] `militaryAwareness.getContextSnapshot()` result.
+ * @param {object|null} [options.info] Tracked aircraft info from the owning flight layer.
+ * @returns {{visible: boolean, mode: string, subjectMatchesTracked: boolean,
+ *   aircraftRelative: boolean, contactLost: boolean}}
+ *   Panel visibility plus the per-field rendering rules for this frame.
+ */
 export function resolveCockpitContextReadout({ snapshot = null, info = null } = {}) {
   if (!snapshot) {
     return {

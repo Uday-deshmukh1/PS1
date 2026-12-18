@@ -125,6 +125,13 @@ async function fetchTile(zoom, x, y, session, apiKey) {
   return Buffer.from(await res.arrayBuffer());
 }
 
+/**
+ * Fetch multiple tiles with a concurrency limit.
+ * @param {Array<{zoom, x, y}>} tileCoords
+ * @param {string} session
+ * @param {string} apiKey
+ * @returns {Map<string, Buffer>} key: "x,y" → JPEG buffer
+ */
 async function fetchTiles(tileCoords, session, apiKey) {
   const results = new Map();
   let idx = 0;

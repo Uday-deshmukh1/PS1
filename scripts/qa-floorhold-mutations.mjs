@@ -17,6 +17,7 @@ const FLIGHTS = 'src/data/flights.js';
 const FLOOR = 'src/data/groundFloor.js';
 const ALT = 'src/data/renderAltitude.js';
 
+/** @type {Array<{defect: string, edits: Array<{file: string, from: string, to: string}>}>} */
 const MUTATIONS = [
   {
     defect: 'the display hold is gone — a cold cell clamps nothing (the original bug)',

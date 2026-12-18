@@ -13,6 +13,14 @@ const PROVIDER_STATIC_REFRESH_MS = Object.freeze({
   caltrans: 3 * 60 * 1000,
 });
 
+/**
+ * Returns the bounded ambient-card budget for the current viewer height.
+ * Card counts stay inside the 20..40 range (owner round 2): street level
+ * keeps the overlay sparse, metro scale earns the full ring.
+ *
+ * @param {number} cameraHeightM
+ * @returns {{cardLimit:number}}
+ */
 export function cctvLodBudgets(cameraHeightM) {
   const height = Number.isFinite(cameraHeightM) ? Math.max(0, cameraHeightM) : CITY_HEIGHT_M;
   if (height <= STREET_HEIGHT_M) {
@@ -26,6 +34,14 @@ export function cctvLodBudgets(cameraHeightM) {
 
 export const CCTV_CARD_INCUMBENT_FACTOR = 0.8;
 
+/**
+ * Effective ranking distance for the ambient-card selection: incumbents
+ * (cameras that already hold a card) get the 20% distance discount.
+ * @param {number} distanceKm
+ * @param {boolean} isIncumbent
+ * @param {number} [factor]
+ * @returns {number}
+ */
 export function incumbentRankKm(distanceKm, isIncumbent, factor = CCTV_CARD_INCUMBENT_FACTOR) {
   const km = Number.isFinite(distanceKm) ? Math.max(0, distanceKm) : Infinity;
   return isIncumbent ? km * factor : km;
@@ -40,6 +56,15 @@ export function hasFiniteCctvViewport(viewW, viewH) {
     && Number.isFinite(viewH) && viewH > 0;
 }
 
+/**
+ * Returns an anchor's normalized distance from screen center: zero at center,
+ * one at or beyond a viewport corner.
+ * @param {number} sx
+ * @param {number} sy
+ * @param {number} viewW
+ * @param {number} viewH
+ * @returns {number}
+ */
 export function screenCenterFraction(sx, sy, viewW, viewH) {
   if (!hasFiniteCctvViewport(viewW, viewH)) return 0;
   if (!Number.isFinite(sx) || !Number.isFinite(sy)) return 1;
@@ -49,6 +74,12 @@ export function screenCenterFraction(sx, sy, viewW, viewH) {
   return Math.min(1, Math.hypot(sx - centerX, sy - centerY) / halfDiagonalPx);
 }
 
+/**
+ * Returns a robust distance scale for the eligible candidate pool.
+ * @param {number[]} distancesKm
+ * @param {number} [percentile]
+ * @returns {number}
+ */
 export function cctvCandidateSpreadKm(
   distancesKm,
   percentile = CCTV_CARD_SPREAD_PERCENTILE,
@@ -61,6 +92,14 @@ export function cctvCandidateSpreadKm(
   return finite[Math.round(p * (finite.length - 1))];
 }
 
+/**
+ * Blends viewer distance with screen-center distance in common km units.
+ * @param {number} distanceKm
+ * @param {number} centerFraction
+ * @param {number} spreadKm
+ * @param {number} [weight]
+ * @returns {number}
+ */
 export function blendCenterRankKm(
   distanceKm,
   centerFraction,
@@ -77,9 +116,33 @@ export function blendCenterRankKm(
   return (1 - w) * km + w * spread * fraction;
 }
 
+// candidate before global rank fills the rest. Owner-tunable together with
+
 export const CCTV_CARD_GRID_COLS = 5;
 export const CCTV_CARD_GRID_ROWS = 4;
 
+/**
+ * Screen-space distribution pass (owner round 2, item C). Buckets the
+ * viewport into a CCTV_CARD_GRID_COLS × CCTV_CARD_GRID_ROWS grid, assigns
+ * each candidate to its cell (anchors just outside the viewport clamp to
+ * the edge cells), ranks within cells by effective distance (`rankKm` —
+ * incumbency discount already applied by the caller), then takes each
+ * occupied cell's best — nearest cell-winners first, so an under-budget cut
+ * stays deterministic — until the budget is filled; leftover budget goes to
+ * the remaining candidates in global rank order. Empty cells are skipped.
+ * Pure and allocation-honest: decides only WHICH cameras hold cards — the
+ * per-frame draw-pass declutter stays authoritative over what paints.
+ *
+ * @param {Array<{id:string,sx:number,sy:number,rankKm:number}>} candidates
+ * @param {Object} [options]
+ * @param {number} [options.budget] - Max ids returned.
+ * @param {number} [options.viewW] - Viewport width (CSS px).
+ * @param {number} [options.viewH] - Viewport height (CSS px).
+ * @param {number} [options.cols]
+ * @param {number} [options.rows]
+ * @returns {string[]} Winner ids in priority order (cell winners, then
+ *   global-rank fill).
+ */
 export function distributeCctvCards(candidates, {
   budget = CCTV_AMBIENT_CARD_MAX,
   viewW = 0,
@@ -101,6 +164,7 @@ export function distributeCctvCards(candidates, {
     - (Number.isFinite(b.rankKm) ? b.rankKm : Infinity)
     || a.id.localeCompare(b.id);
 
+  /** @type {Map<number, Array>} occupied cell -> its candidates */
   const cells = new Map();
   for (const candidate of valid) {
     const col = Math.min(nCols - 1, Math.max(0, Math.floor((candidate.sx / width) * nCols)));
@@ -129,6 +193,29 @@ export function distributeCctvCards(candidates, {
   return picked.map((candidate) => candidate.id);
 }
 
+/**
+ * Selects the ambient card cameras from already projected in-view
+ * candidates: nearest-first up to the zoom budget. Static image cameras
+ * only — video cameras stay icon-only until explicitly activated (the frame
+ * endpoint pacing is built for stills), and the ACTIVE camera is excluded
+ * upstream by the caller (its monitor plane is the richer representation).
+ * Cameras in `incumbentIds` (current card holders) rank with the 20%
+ * incumbency discount (finding 4) so the ring changes gradually.
+ *
+ * When the caller supplies viewport dimensions (`viewW`/`viewH`) and screen
+ * anchors (`sx`/`sy` per candidate), ranking blends eye distance with
+ * screen-center offset before the existing screen-distribution pass. Without
+ * screen info the original nearest-first cap applies unchanged.
+ *
+ * @param {Array<{id:string,distanceKm:number,inView:boolean,isVideo?:boolean,sx?:number,sy?:number}>} candidates
+ * @param {Object} [options]
+ * @param {number} [options.cameraHeightM]
+ * @param {Iterable<string>|Set<string>} [options.incumbentIds]
+ * @param {number} [options.viewW] - Viewport width (CSS px) — enables the
+ *   screen-distribution pass.
+ * @param {number} [options.viewH] - Viewport height (CSS px).
+ * @returns {{cardIds:string[],budgets:{cardLimit:number}}}
+ */
 export function selectCctvLod(candidates, { cameraHeightM, incumbentIds, viewW, viewH } = {}) {
   const budgets = cctvLodBudgets(cameraHeightM);
   const incumbents = incumbentIds instanceof Set ? incumbentIds : new Set(incumbentIds || []);
@@ -228,6 +315,36 @@ function compareCctvRepresentative(a, b, { screened, viewW, viewH }) {
 export const CCTV_LOD_GRACE_PASSES = 2;
 export const CCTV_LOD_GRACE_MS = 5_000;
 
+/**
+ * Eviction-grace hysteresis for the ambient card set (Part C review finding
+ * P2, kept verbatim).
+ *
+ * Raw per-pass selection has no memory: a camera sitting at the edge of the
+ * card budget churns in/out on every small camera move, blinking its card
+ * while orbiting. This planner keeps an already-built card alive for a short
+ * grace window after it falls out of the selection — it is only dropped once
+ * it STAYS unselected for `gracePasses` consecutive selection passes or
+ * `graceMs` of wall time, whichever is crossed first. A newly selected
+ * camera always enters immediately, and the hard `cardLimit` cap is never
+ * exceeded: when selected + graced cards would overflow the budget,
+ * grace-period cards are evicted first, oldest-in-grace first.
+ *
+ * Pure function: `graceState` is never mutated; the returned `graceState`
+ * replaces it for the next pass.
+ *
+ * @param {Object} [input]
+ * @param {string[]} [input.selectedIds] - This pass's selected card ids
+ *   (already budget-capped, nearest-first — `selectCctvLod().cardIds` after
+ *   declutter).
+ * @param {string[]} [input.builtIds] - Ids that currently have a live card.
+ * @param {Map<string,{misses:number,since:number}>} [input.graceState] - Prior
+ *   pass's grace bookkeeping (id -> consecutive misses + first-miss timestamp).
+ * @param {number} [input.nowMs] - Current wall time in ms.
+ * @param {number} [input.cardLimit] - Hard cap on total kept cards.
+ * @param {number} [input.gracePasses] - Consecutive unselected passes tolerated.
+ * @param {number} [input.graceMs] - Max wall-time a card may linger in grace.
+ * @returns {{keepIds:string[], evictIds:string[], graceState:Map<string,{misses:number,since:number}>}}
+ */
 export function applyEvictionGrace({
   selectedIds = [],
   builtIds = [],
@@ -270,6 +387,14 @@ export function applyEvictionGrace({
   return { keepIds, evictIds, graceState: nextGrace };
 }
 
+/**
+ * Returns the source-aware static-frame refresh cadence. An explicit source
+ * value wins, bounded to one minute through twenty minutes; otherwise known
+ * public-pack cadences provide conservative defaults.
+ *
+ * @param {Object} camera
+ * @returns {number}
+ */
 export function staticFrameRefreshMs(camera) {
   const explicit = Number(camera?.frameRefreshMs);
   if (Number.isFinite(explicit) && explicit > 0) {

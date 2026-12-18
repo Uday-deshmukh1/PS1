@@ -15,6 +15,13 @@ import satellitesLayer, {
   _setDenseCatalogStateForTest,
 } from './satellites.js';
 
+/**
+ * A real, parseable TLE under an arbitrary 5-digit catalog number, so the dense
+ * load exercises the production path. Both fixtures deliberately avoid 25544 —
+ * that is the ISS, and the ISS is force-classified as a STATION everywhere.
+ * @param {string} satnum Five-digit catalog number.
+ * @param {string} name Object name line.
+ */
 const tleFor = (satnum, name) => [
   name,
   `1 ${satnum}U 98067A   08264.51782528 -.00002182  00000-0 -11606-4 0  2927`,

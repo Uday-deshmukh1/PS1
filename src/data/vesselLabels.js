@@ -29,6 +29,12 @@ const NUMERIC_TYPE_FAMILIES = {
   4: 'HIGH-SPEED', 6: 'PASSENGER', 7: 'CARGO', 8: 'TANKER', 9: 'OTHER',
 };
 
+/**
+ * Resolve an AIS type to display text: bare numeric ship-type codes map to
+ * family names ("71" → "CARGO"); text types pass through unchanged.
+ * @param {string} type Raw AIS type.
+ * @returns {string}
+ */
 export function normalizeVesselType(type) {
   const text = String(type || '').trim();
   if (!text || !/^\d{1,2}$/.test(text)) return text;
@@ -51,6 +57,15 @@ function styleForType(type) {
   return TYPE_STYLES.find((entry) => entry.pattern.test(text)) || DEFAULT_STYLE;
 }
 
+/**
+ * Derive the source's ambient cohort from the shipped selector grid. This is
+ * an upper bound; the existing greedy 150 px separation usually yields fewer.
+ * Selected vessels are protected and do not consume this budget.
+ * @param {number} width CSS viewport width.
+ * @param {number} height CSS viewport height.
+ * @param {number} [rowLimit=900] Configured source row ceiling.
+ * @returns {number}
+ */
 export function vesselOverlayCohortLimit(width, height, rowLimit = VESSEL_DEFAULT_LABEL_LIMIT) {
   const w = Number(width);
   const h = Number(height);
@@ -60,6 +75,14 @@ export function vesselOverlayCohortLimit(width, height, rowLimit = VESSEL_DEFAUL
   return Math.min(VESSEL_OVERLAY_MAX_COHORT, Math.floor(requested), gridCapacity);
 }
 
+/**
+ * Add host-owned layout, fade, collision and paint-lane fields to a formatted
+ * vessel card. Ambient and selected cards share `ambient-card`, so the host's
+ * protected selected rectangle excludes ambient cards while bypassing quotas.
+ * @param {Object} card Source-formatted vessel card.
+ * @param {number} [fadeDistance=5000000] Ambient distance-fade endpoint.
+ * @returns {Object}
+ */
 export function applyVesselOverlayPolicy(card, fadeDistance = VESSEL_CARD_FADE_DISTANCE_M) {
   const selected = card?.selected === true;
   const rawGap = Number(card?.gapPx) || 10;

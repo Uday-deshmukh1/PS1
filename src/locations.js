@@ -109,12 +109,25 @@ export const CITY_POIS = {
   },
 };
 
+/**
+ * Absolute full-earth camera preset for the zoom_to_globe voice tool. The height
+ * must stay inside the app's 'global' view-scale band (>12,000 km — classifyViewScale
+ * in gevActions.js) so downstream context/screenshot policy treats it as a globe view,
+ * and under the fly_to_location rangeM ceiling (20,000 km).
+ */
 export const GLOBE_VIEW = Object.freeze({
   heightM: 18000000,
   pitchDeg: -90,
   durationS: 2.8,
 });
 
+/**
+ * Fly straight out to the full-earth globe view, keeping the current sub-camera
+ * point centered so the user's continent stays in front of them.
+ * @param {Cesium.Viewer} viewer
+ * @param {{duration?: number, onComplete?: Function, onCancel?: Function}} options
+ * @returns {{latitude: number, longitude: number, heightM: number}}
+ */
 export function flyToGlobeView(viewer, options = {}) {
   const carto = viewer.camera.positionCartographic;
   const longitude = Cesium.Math.toDegrees(carto.longitude);
@@ -143,6 +156,22 @@ export const LOCATIONS = Object.entries(CITY_POIS).map(([id, city]) => ({
   lon: city.pois[0].lon,
 }));
 
+/**
+ * Fly the camera to a landmark using lookAt-based targeting.
+ * Guarantees the target is centered in viewport via flyToBoundingSphere + lookAt.
+ *
+ * @param {Cesium.Viewer} viewer
+ * @param {number} lat - Latitude in degrees
+ * @param {number} lon - Longitude in degrees
+ * @param {object} options
+ * @param {number} options.range - Distance from target in meters (default 500)
+ * @param {number} options.pitch - Camera tilt in degrees, negative = down (default -30)
+ * @param {number} options.heading - Camera heading in degrees (default 0)
+ * @param {number} options.buildingHeight - Estimated landmark center height above ground (default 30)
+ * @param {number} options.groundElevation - Fallback ground elevation when terrain isn't loaded (default 0)
+ * @param {number} options.duration - Flight duration in seconds (default 3.0)
+ * @returns {{ targetPosition: Cesium.Cartesian3 }} The computed target for orbit use
+ */
 export function flyToLandmark(viewer, lat, lon, options = {}) {
   const {
     range = 500,
@@ -256,6 +285,16 @@ function poiNameTokens(s) {
   );
 }
 
+/**
+ * Find a curated preset POI whose name the query fully names, so a voice "fly to the Texas State
+ * Capitol" reuses its hand-tuned camera pose (same framing as the LOCATIONS-panel button) instead
+ * of generic geocode framing. Match is order-free word-set CONTAINMENT (the POI name's words must
+ * all appear in the query — so "Frost Bank Tower" matches "frost tower bank", and extra words like
+ * a trailing city are fine), and the POI name must be ≥2 words so a single shared token ("Texas",
+ * "Tower") can't grab the wrong landmark. Returns { cityId, index } or null.
+ * @param {string} query
+ * @returns {{cityId: string, index: number} | null}
+ */
 export function findPoiByName(query) {
   const q = poiNameTokens(query);
   if (q.size === 0) return null;
@@ -436,6 +475,13 @@ const REGION_SWATH_PITCH_DEG = -35;
 
 const KM_PER_DEGREE = 111.32;
 
+/**
+ * Measure a geocode {southwest,northeast} box. Pure; shared by the region-swath
+ * and locality-sanity heuristics so both read the antimeridian the same way.
+ * @param {{southwest:{lat:number,lng:number}, northeast:{lat:number,lng:number}}|null} viewport
+ * @returns {null | {latSpanDeg:number, lonSpanDeg:number, latSpanKm:number,
+ *   lonSpanKm:number, spanKm:number, centerLat:number, centerLng:number}}
+ */
 export function viewportMetrics(viewport) {
   const southwest = viewport?.southwest;
   const northeast = viewport?.northeast;
@@ -487,6 +533,27 @@ function greatCircleKm(lat1, lng1, lat2, lng2) {
   return 6371 * 2 * Math.asin(Math.min(1, Math.sqrt(a)));
 }
 
+/**
+ * Sanity-gate a geocode viewport before framing it. Pure — exported for unit tests.
+ *
+ * Returns the viewport unchanged unless the box is BOTH bigger than any city AND
+ * not actually centred on its own geocoded location; in that case it returns a
+ * metro box around `geometry.location` (Tokyo proper) instead of the box centroid
+ * (a point in the open Pacific).
+ *
+ * `country` results are deliberately EXEMPT. Several countries have the identical
+ * pathology from overseas territories — France 12,262 km / ratio 0.387, Portugal
+ * 0.378, Ecuador 0.303, Chile 0.256, Spain 0.216 — but country framing is shipped,
+ * demoed behavior that no one has reviewed a change to, and reframing a country to
+ * a 40 km box is a much bigger call than fixing a prefecture. Left as-is on purpose;
+ * flagged for the owner rather than changed silently.
+ *
+ * @param {{southwest:{lat:number,lng:number}, northeast:{lat:number,lng:number}}|null} viewport
+ * @param {number} anchorLat Geocode result latitude (`geometry.location`).
+ * @param {number} anchorLng Geocode result longitude.
+ * @param {string[]} [types] Raw geocode result types, used only for the country exemption.
+ * @returns {{southwest:{lat:number,lng:number}, northeast:{lat:number,lng:number}}|null}
+ */
 export function placeFramingViewport(viewport, anchorLat, anchorLng, types = []) {
   if (Array.isArray(types) && types.includes('country')) return viewport;
   const metrics = viewportMetrics(viewport);
@@ -513,6 +580,18 @@ export function placeFramingViewport(viewport, anchorLat, anchorLng, types = [])
   };
 }
 
+/**
+ * Natural-region framing heuristic (owner field test 2026-07-23). Pure — exported
+ * for unit tests. Given geocode {southwest,northeast} bounds, decide whether to
+ * frame the full viewport or a capped oblique swath over the feature's center,
+ * looking along the feature's long axis.
+ *
+ * @param {{southwest:{lat:number,lng:number}, northeast:{lat:number,lng:number}}|null} viewport
+ * @returns {null
+ *   | {mode:'full', spanKm:number}
+ *   | {mode:'swath', spanKm:number, centerLat:number, centerLng:number,
+ *      rangeM:number, pitchDeg:number, headingDeg:number}}
+ */
 export function regionFramingPlan(viewport) {
   const metrics = viewportMetrics(viewport);
   if (!metrics) return null;

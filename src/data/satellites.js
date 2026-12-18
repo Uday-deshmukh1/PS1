@@ -125,6 +125,12 @@ const POINT_STYLES = {
   },
 };
 
+/**
+ * Resolve the canonical point style for a satellite.
+ * @param {number} noradId NORAD catalog number.
+ * @param {string|undefined} group Catalog group tag (see CATALOG_GROUPS / 'dense').
+ * @returns {{ pixelSize: number, color: Cesium.Color, outlineColor: Cesium.Color, outlineWidth: number }}
+ */
 function _pointStyleFor(noradId, group) {
   if (noradId === ISS_NORAD) return POINT_STYLES.iss;
   return POINT_STYLES[group] || POINT_STYLES.visual;
@@ -139,7 +145,7 @@ let _detectionObjects = new Map();
 let _orbitPaths = new Map();
 let _count = 0;
 let _lastUpdate = null;
-
+/** @type {string|null} Surfaced feed error (e.g. CelesTrak outage) for the layer chip. */
 let _lastError = null;
 const _activeUpdateControllers = new Set();
 let _denseLoadController = null;
@@ -171,7 +177,7 @@ let _lastTrackingRefreshOutcome = {
 };
 let _trackedEntity = null;
 let _clickHandler = null;
-
+/** @type {Cesium.Event.RemoveCallback|null} trackedEntityChanged listener disposer (cross-layer untrack) */
 let _trackedEntityChangedRemove = null;
 
 let _params = { catalog: 'core', showPoints: true, showOrbits: true };
@@ -181,12 +187,12 @@ let _denseLoadToken = 0;
 let _denseLoadPromise = null;
 
 let _denseStatus = 'idle';
-
+/** @type {string|null} Why the last dense load failed, for the chip tooltip. */
 let _denseError = null;
 
 let _catalogRevision = 0;
 let _classTallyCache = { revision: -1, counts: null };
-
+/** @type {(() => void)|null} Manager callback: "this layer's row controls changed". */
 let _rowControlsListener = null;
 
 function _notifyRowControls() {
@@ -197,6 +203,12 @@ function _notifyRowControls() {
   }
 }
 
+/**
+ * Per-class tally for the row legend, cached against the catalog revision.
+ * Without the cache this scans ~10.7k entries in dense mode on every panel
+ * refresh, and any layer polling on the 1s stats timer refreshes the panel.
+ * @returns {Record<string, number>} Class key → count.
+ */
 function _classTally() {
   if (_classTallyCache.counts && _classTallyCache.revision === _catalogRevision) {
     return _classTallyCache.counts;
@@ -211,10 +223,25 @@ function _classTally() {
   return counts;
 }
 
+/**
+ * Satellite preferences may be restored while the layer is disabled (for
+ * example, when Space Missions releases its dependency). Preferences must not
+ * revive render primitives until the layer is explicitly enabled again.
+ * @param {boolean} layerEnabled Whether the Satellite layer is enabled.
+ * @param {boolean} requestedVisible Whether the current presentation requests visibility.
+ * @returns {boolean} Whether a primitive should be visible now.
+ */
 export function satelliteVisualsVisible(layerEnabled, requestedVisible) {
   return Boolean(layerEnabled) && Boolean(requestedVisible);
 }
 
+/**
+ * Decide whether a valid catalog request represents a real mode transition.
+ * Reapplying an already-active mode must not restart the dense TLE load.
+ * @param {'core'|'dense'} currentCatalog Current catalog mode.
+ * @param {string|undefined} requestedCatalog Requested catalog mode.
+ * @returns {boolean} Whether the catalog mode should change.
+ */
 export function satelliteCatalogModeChanged(currentCatalog, requestedCatalog) {
   return (requestedCatalog === 'core' || requestedCatalog === 'dense')
     && requestedCatalog !== currentCatalog;
@@ -253,10 +280,14 @@ function _issDisplayCached() {
 const DOCKED_COMPANION_RADIUS_M = 2000;
 
 const DOCKED_SCAN_INTERVAL_MS = 1000;
-
+/** @type {Set<number>} NORAD ids co-located with the tracked satellite. */
 let _dockedCompanions = new Set();
 let _lastDockedScanMs = Number.NEGATIVE_INFINITY;
 
+/**
+ * Rebuild the docked-companion set for the tracked satellite.
+ * @returns {boolean} true when membership changed (callers resync presentation).
+ */
 function _refreshDockedCompanions(nowMs) {
   const trackedPosition = _trackedNorad === null ? null : _trackedDisplayCached();
   if (!trackedPosition) {
@@ -320,6 +351,14 @@ let _trackedFrameNowForTest = null;
 const _scratchCartesian = new Cesium.Cartesian3();
 const _scratchRingRotation = new Cesium.Matrix3();
 
+/**
+ * Build the rigid ECEF transform that keeps an orbit path baked at one GMST
+ * aligned with live SGP4 positions propagated at another epoch.
+ * @param {number} gmstAtBake GMST used when the path positions were baked.
+ * @param {Date} nowDate Epoch whose rotating-Earth frame should be displayed.
+ * @param {Cesium.Matrix4} [result] Optional matrix to update in place.
+ * @returns {Cesium.Matrix4} Z-rotation from bake-time ECEF to current ECEF.
+ */
 export function orbitFrameModelMatrix(
   gmstAtBake,
   nowDate,
@@ -442,6 +481,33 @@ function _showOrbitPath(noradId, color) {
   });
 }
 
+/**
+ * Rotate every baked orbit ring from its bake-time ECEF snapshot to current
+ * GMST (WS-D1). The baked ring is an inertial-frame snapshot frozen at
+ * gmstAtBake; the live dot lives in true rotating-frame ECEF, so without this
+ * the dot slides west off the ring at Earth-rotation rate (~0.25°/min).
+ *
+ * Sign derivation: a point fixed in inertial space keeps its right ascension
+ * α, so its ECEF longitude λ = α − gmst DECREASES by ΔGMST as time advances
+ * (it drifts WEST). Cesium.Matrix3.fromRotationZ(θ) rotates +X toward +Y,
+ * i.e. INCREASES longitude by θ — so we rotate the baked points by −ΔGMST.
+ * Mental check: ISS baked over Austin at t0; 10 min later Austin has rotated
+ * east under the (inertial) ring, so the ring must sit further WEST in ECEF.
+ *
+ * Wraparound: gstime returns radians in [0, 2π), so the raw difference can be
+ * off from the continuous ΔGMST — but only by exact multiples of 2π, which a
+ * rotation cannot distinguish. Tiny negative deltas right after bake are
+ * likewise harmless. No unwrapping needed.
+ *
+ * No SGP4 here — the rotation is applied as the ring primitive's modelMatrix
+ * (exact compensation; WGS84 is rotationally symmetric about Z, so rotating
+ * the baked curve rigidly equals rebaking from rotated points). modelMatrix
+ * updates are synchronous uniforms — no geometry rebuild, no flicker. Post-
+ * creation modelMatrix changes are supported for one-instance primitives in
+ * 3D mode, which these rings are. In-place mutation is safe: Primitive.update
+ * diffs modelMatrix against an internal clone.
+ * @param {Date} nowDate Epoch used for current GMST.
+ */
 function _updateOrbitPathRotations(nowDate) {
   if (_orbitPaths.size === 0) return;
 
@@ -485,6 +551,13 @@ function _cancelPendingTrackingRestore() {
   _pendingTrackingRestore = null;
 }
 
+/**
+ * Stop tracking the currently followed satellite.
+ * @param {boolean} [skipViewerUntrack=false] - When ANOTHER layer just grabbed
+ *   the follow-camera (viewer.trackedEntityChanged), tear down our own state
+ *   but do NOT clear viewer.trackedEntity — the new owner controls it now,
+ *   and clearing it would yank the camera off their target (mirror of flights).
+ */
 function _clearTracking(skipViewerUntrack = false, { origin = 'programmatic' } = {}) {
 
   _dockedCompanions = new Set();
@@ -529,6 +602,15 @@ function _clearTracking(skipViewerUntrack = false, { origin = 'programmatic' } =
   });
 }
 
+/**
+ * Get the tracked satellite's geodetic position, propagated at most once per
+ * rendered frame (WS-D2). All tracked-satellite consumers (entity position
+ * callback → camera, host model, point primitive, getTrackedInfo) share this
+ * single `new Date()` epoch per frame, so they can never diverge by the old
+ * 200ms throttle. The matching ECEF position is left in
+ * `_trackedFrameCartesian`. SGP4 for one satellite per frame is cheap.
+ * @returns {{ longitude: number, latitude: number, altitude: number }|null}
+ */
 function _getTrackedFramePosition() {
   if (_trackedNorad === null) return null;
   const sat = _catalog.get(_trackedNorad);
@@ -580,6 +662,15 @@ let _contextRefreshedAtMs = 0;
 
 const CONTEXT_REFRESH_INTERVAL_MS = 1000;
 
+/**
+ * Describe the tracked satellite for the shared context slot the voice tools
+ * read. Values come from the live per-frame propagation, not a selection-time
+ * snapshot, so a long follow never narrates a position the satellite has left.
+ * @param {number} noradId Catalog identity.
+ * @param {{latitude: number, longitude: number, altitude: number}|null} [position]
+ *   Explicit position; defaults to the current per-frame propagation.
+ * @returns {object|null} Context metadata, or null when the satellite is gone.
+ */
 function _contextSubjectMetadata(noradId, position = null) {
   const sat = _catalog.get(noradId);
   if (!sat) return null;
@@ -606,6 +697,25 @@ function _contextSubjectMetadata(noradId, position = null) {
   };
 }
 
+/**
+ * Reconcile the published subject with a freshly rebuilt catalog.
+ *
+ * A rebuild (dense↔core toggle, TLE refresh) clears and repopulates the
+ * catalog, so the tracked satellite's entry is a NEW object with a new satrec.
+ * A surviving subject is simply re-resolved against it. A subject that is GONE
+ * must release the slot: the per-frame refresh cannot do this itself, because
+ * `_getTrackedFramePosition` returns early once the satellite has no catalog
+ * entry — so without this the record would linger and voice would narrate a
+ * satellite the catalog no longer carries, frozen at its last position.
+ *
+ * Releasing is gated on PROOF. The subject is preserved unless it is absent
+ * from a catalog that is both complete (`accepted`, no failed CelesTrak group)
+ * and applicable (dense settled, when dense is the requested catalog). A
+ * partial refresh, a failed dense load, or an empty catalog is unproven
+ * absence, and unproven absence is not absence — the same honesty rule the
+ * tracking-restore path already applies.
+ * @returns {Promise<void>} Resolves once the applicable catalog has settled.
+ */
 async function _reconcileTrackedSubjectContext() {
   const subjectAtStart = _trackedNorad;
   if (subjectAtStart === null) return;
@@ -643,6 +753,11 @@ async function _reconcileTrackedSubjectContext() {
   _contextRefreshedAtMs = 0;
 }
 
+/**
+ * Keep the shared context slot current with the tracked satellite, on the
+ * propagation beat rather than the frame clock.
+ * @returns {void}
+ */
 function _refreshTrackedSubjectContext() {
   if (_trackedNorad === null) return;
   const now = Date.now();
@@ -865,6 +980,13 @@ async function _loadDenseCatalog({ signal = null } = {}) {
   }
 }
 
+/**
+ * Settle a failed dense load: drop any partial chunk, return the layer to the
+ * core catalog, and leave the reason on the chip. Reverting the param is the
+ * point — a chip that reads ACTIVE over an empty sky is a lie.
+ * @param {number} token The load token that failed.
+ * @param {string} reason Short operator-facing cause.
+ */
 function _denseLoadFailed(token, reason) {
 
   if (token !== _denseLoadToken) return;
@@ -923,6 +1045,18 @@ function _preRenderTick() {
   }
 }
 
+/**
+ * Seed a single tracked satellite so tests can invoke the exact production
+ * pre-render callback without constructing a WebGL viewer.
+ * @param {object} state
+ * @param {number} state.noradId
+ * @param {string} state.name
+ * @param {object} state.satrec
+ * @param {object} state.entity
+ * @param {object} state.point
+ * @param {object} state.viewer
+ * @param {() => (number|Date)} state.now
+ */
 export function _setTrackedSatelliteRefreshStateForTest({
   noradId,
   name,
@@ -976,6 +1110,12 @@ export function _runSatellitePreRenderForTest() {
   _preRenderTick();
 }
 
+/**
+ * Seed the minimum render state a dense-catalog load needs, so a test can
+ * exercise the real async load/settle/fail path (and the row-control states it
+ * drives) without constructing a WebGL viewer.
+ * @param {{ catalog?: 'core'|'dense', showPoints?: boolean }} [options]
+ */
 export function _setDenseCatalogStateForTest({ catalog = 'core', showPoints = true } = {}) {
   _viewer = { scene: { primitives: { add: (p) => p, remove() {} } } };
 
@@ -1097,6 +1237,11 @@ function _updatePointFocus(nowMs) {
   _activeFocusCount = result.activeCount;
 }
 
+/**
+ * Apply the gated satellite-point focus pass through the production color path.
+ * @param {object} input
+ * @returns {{writes:number,transitioning:boolean,activeCount:number,ran:boolean}}
+ */
 export function applySatellitePointFocusDeemphasis({
   points,
   trackedId,
@@ -1471,6 +1616,12 @@ const satellitesLayer = {
     return result;
   },
 
+  /**
+   * Find a satellite by exact NORAD id (numeric string) or case-insensitive
+   * name substring. Position is freshly propagated via SGP4.
+   * @param {string|number} query NORAD id or partial name.
+   * @returns {{ noradId: number, name: string, position: Cesium.Cartesian3, latitude: number, longitude: number, altitudeM: number }|null}
+   */
   findByQuery(query) {
     if (query === null || query === undefined || !_catalog || _catalog.size === 0) return null;
     const q = String(query).trim();
@@ -1504,6 +1655,12 @@ const satellitesLayer = {
     };
   },
 
+  /**
+   * Get positions of currently rendered satellites from per-point state
+   * (no SGP4 re-propagation).
+   * @param {number} [maxCount=300] Maximum entries to return.
+   * @returns {Array<{ id: number, label: string, position: Cesium.Cartesian3, latitude: number, longitude: number, altitudeM: number }>}
+   */
   getAllPositions(maxCount = 300) {
     const result = [];
     if (!_points || _points.size === 0) return result;
@@ -1529,6 +1686,12 @@ const satellitesLayer = {
     return result;
   },
 
+  /**
+   * Track a satellite by NORAD id (camera follow + orbit path + highlight),
+   * same path as clicking its point.
+   * @param {string|number} noradId NORAD catalog number.
+   * @returns {boolean} True if tracking started.
+   */
   trackById(noradId, { origin = 'programmatic' } = {}) {
     const id = Number(noradId);
     if (!Number.isFinite(id) || !_viewer || !_catalog.has(id) || !_points.has(id)) return false;
@@ -1593,6 +1756,10 @@ const satellitesLayer = {
     };
   },
 
+  /**
+   * Stop tracking the currently tracked satellite (no-op if none).
+   * @returns {boolean} Always true.
+   */
   stopTracking({ origin = 'programmatic' } = {}) {
     _cancelPendingTrackingRestore();
     _clearTracking(false, { origin });
@@ -1603,6 +1770,10 @@ const satellitesLayer = {
     _cancelPendingTrackingRestore();
   },
 
+  /**
+   * Get info about the currently tracked satellite.
+   * @returns {{ noradId: number, name: string, latitude: number, longitude: number, altitudeM: number }|null}
+   */
   getTrackedInfo() {
     if (_trackedNorad === null || !_catalog.has(_trackedNorad)) return null;
     const sat = _catalog.get(_trackedNorad);
@@ -1618,6 +1789,12 @@ const satellitesLayer = {
     };
   },
 
+  /**
+   * Runtime params (DataLayerManager.setLayerParams path).
+   * catalog: 'core' (default, ~840 sats) | 'dense' (adds the Starlink shell
+   * as points-only extras on a relaxed propagation budget).
+   * @param {{ catalog?: 'core'|'dense', showPoints?: boolean, showOrbits?: boolean, selectedSatTrackingId?: number|null }} [params]
+   */
   setParams(params = {}, { origin = 'programmatic' } = {}) {
     if (isExplicitLayerStateOrigin(origin)
         && !Object.hasOwn(params, 'selectedSatTrackingId')) {
@@ -1664,6 +1841,7 @@ const satellitesLayer = {
     return true;
   },
 
+  /** @returns {{ catalog: string }} Current runtime params. */
   getParams() {
     return {
       catalog: _params.catalog,
@@ -1673,6 +1851,22 @@ const satellitesLayer = {
     };
   },
 
+  /**
+   * Layer-row sub-controls (DataLayerManager row-controls contract): the DENSE
+   * catalog chip plus a class legend so the point colors are learnable without
+   * a new panel.
+   *
+   * The chip is stateless — it declares the params to apply and the manager
+   * owns the write, so the Space Missions snapshot/restore path (which drives
+   * the same `catalog` param) stays the single source of truth and the chip
+   * always renders whatever the layer actually has.
+   *
+   * The chip reports the dense LOAD state, not the catalog param: the param
+   * flips synchronously while the Starlink shell takes seconds to arrive and
+   * frequently 502s, so ACTIVE means "dense points are on screen" and nothing
+   * less. The legend tally is cached against the catalog revision.
+   * @returns {{ chips: Array<object>, legend: Array<object> }} Row controls.
+   */
   getRowControls() {
 
     if (!_params.showPoints) return { chips: [], legend: [] };
@@ -1699,6 +1893,12 @@ const satellitesLayer = {
     };
   },
 
+  /**
+   * Install the manager's "row controls changed" callback. The dense load is
+   * asynchronous, so completion and failure have to push a re-render — nothing
+   * else would repaint this row before the 5-minute catalog refresh.
+   * @param {(() => void)|null} listener Callback, or null to detach.
+   */
   setRowControlsListener(listener) {
     _rowControlsListener = typeof listener === 'function' ? listener : null;
   },
@@ -1771,6 +1971,11 @@ function _installClickHandler(viewer) {
   document.addEventListener('keydown', _onKeyDown);
 }
 
+/**
+ * Next ISS pass for an observer. Requires the catalog to have loaded (the
+ * satellites layer enabled at least once this session).
+ * @returns {{status:'no-tle'}|{status:'none'}|{status:'ok', pass:{riseMs:number,setMs:number,maxElevDeg:number,maxElevMs:number,riseAzDeg:number}}}
+ */
 export function getNextIssPass({ latDeg, lonDeg, minElevDeg = 10 }) {
   const sat = _catalog.get(ISS_NORAD);
   if (!sat || !sat.satrec) return { status: 'no-tle' };
@@ -1780,6 +1985,15 @@ export function getNextIssPass({ latDeg, lonDeg, minElevDeg = 10 }) {
   return pass ? { status: 'ok', pass } : { status: 'none' };
 }
 
+/**
+ * Score a mission-to-catalog name match. Compact identifier containment handles
+ * names such as "Sirius SXM-11" → "SXM-11", while weak generic matches such as
+ * "Starlink Group 17-40" → an arbitrary "STARLINK-1008" remain below the
+ * acceptance threshold.
+ * @param {string} query Mission or payload name.
+ * @param {string} catalogName Satellite catalog name.
+ * @returns {number} Match score; 0 means no useful relationship.
+ */
 export function scoreSatelliteNameMatch(query, catalogName) {
   const q = String(query || '').trim().toLowerCase();
   const name = String(catalogName || '').trim().toLowerCase();
@@ -1839,6 +2053,15 @@ function orbitTrackFromRecord(name, satrec) {
   };
 }
 
+/**
+ * Find and propagate a mission payload directly from a TLE catalog.
+ * This supports newly launched payloads that are present in CelesTrak's active
+ * feed but have not yet moved into a narrower operational group.
+ * @param {string} tleText Three-line-element catalog text.
+ * @param {string} query Mission or payload name.
+ * @param {{launchTime?: string|null}} [options] Optional launch epoch for namesake rejection.
+ * @returns {{noradId:number,name:string,current:object,periodSec:number,orbitPath:Cesium.Cartesian3[],positionAt:function(Date):object|null}|null}
+ */
 export function findSatelliteOrbitTrackInTle(tleText, query, options = {}) {
   const launchYear = Number.isFinite(Date.parse(options.launchTime))
     ? new Date(options.launchTime).getUTCFullYear()
@@ -1861,6 +2084,12 @@ export function findSatelliteOrbitTrackInTle(tleText, query, options = {}) {
   return orbitTrackFromRecord(bestEntry.name, satrec);
 }
 
+/**
+ * Return the current propagated position and one-orbit path for a catalog satellite.
+ * @param {string|number} query NORAD id or mission/payload name.
+ * @param {{launchTime?: string|null}} [options] Optional launch epoch used to reject namesakes from another launch year.
+ * @returns {{noradId:number,name:string,current:object,periodSec:number,orbitPath:Cesium.Cartesian3[],positionAt:function(Date):object|null}|null}
+ */
 export function getSatelliteOrbitTrack(query, options = {}) {
   if (query === null || query === undefined || !_catalog?.size) return null;
   const q = String(query).trim().toLowerCase();

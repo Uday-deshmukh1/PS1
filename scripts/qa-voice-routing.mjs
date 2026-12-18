@@ -582,6 +582,7 @@ async function runBehaviorLayer() {
       'behavior: "outline the Alps" draws the Natural Earth range ring',
       `drawn=${r?.drawn} outlineResolved=${alpsOutline}`);
 
+    // global view legitimately allows marking anywhere.
     r = await run('annotate_map', { annotations: [{ type: 'pin', target: 'Zilker Park, Austin', label: 'FarPin' }] });
     await settle(1500);
     report((r?.drawn ?? 1) === 0 || (r?.failed ?? 0) >= 1,

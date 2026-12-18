@@ -23,6 +23,17 @@ function depthColor(depthKm) {
   return Cesium.Color.YELLOW;
 }
 
+/**
+ * Build the source-owned presentation for one ambient magnitude label.
+ * Magnitude formatting deliberately remains here instead of moving into the
+ * shared renderer.
+ * @param {object} input
+ * @param {string} input.id Stable USGS or deterministic fallback id.
+ * @param {Cesium.Cartesian3} input.position Ground anchor shared with the pulse.
+ * @param {number} input.magnitude USGS magnitude.
+ * @param {string} input.accent Source-owned depth-band color.
+ * @returns {object}
+ */
 export function createEarthquakeOverlayEntry({ id, position, magnitude, accent }) {
   const mag = Number(magnitude);
   return {
@@ -58,6 +69,17 @@ export function selectEarthquakeOverlayCohort(
   )).slice(0, cap);
 }
 
+/**
+ * Map one earthquake's raw plain values to a JSON-safe analyst record
+ * (analyst query engine seam). Pure — no Cesium types. Missing/unknown
+ * fields are null, never NaN/undefined. Falls back to an index-based id
+ * when the USGS event id is absent.
+ * @param {Object|null|undefined} raw - Plain values pulled off the entity:
+ *   {id, mag, place, time, depth, lat, lon}.
+ * @param {number} [index=0] - Position in the snapshot (fallback id only).
+ * @returns {{id: string, magnitude: number|null, depthKm: number|null,
+ *   lat: number|null, lon: number|null, timeMs: number|null, place: string|null}}
+ */
 export function mapAnalystRecord(raw, index = 0) {
   const num = (v) => (Number.isFinite(v) ? v : null);
   const text = (v) => { const t = String(v ?? '').trim(); return t || null; };
@@ -218,6 +240,14 @@ export function createEarthquakesLayer({ overlayHost = DEFAULT_OVERLAY_HOST } = 
     _lastError = null;
   },
 
+  /**
+   * Snapshot the layer's in-memory earthquake records as plain JSON-safe
+   * objects for the analyst query engine. On-demand only (called at most
+   * once per spoken query) — zero per-frame cost, no listeners, no caching.
+   * Returns [] while the layer is disabled or empty.
+   * @param {number} [maxCount=2000] - Maximum records to return (truncation).
+   * @returns {Array<Object>} See mapAnalystRecord for the record shape.
+   */
   getAnalystRecords(maxCount = 2000) {
     if (!_dataSource || !_dataSource.show) return [];
     const entities = _dataSource.entities.values;

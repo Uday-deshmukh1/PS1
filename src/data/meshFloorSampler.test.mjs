@@ -10,6 +10,8 @@ import {
   _clearMeshFloorCellsForTest,
 } from './groundFloor.js';
 
+/** Distinct site per test — terrainHeights' cache is module-global and warm
+ *  entries are permanent, so tests must not share coordinates. */
 let siteLat = 40.0;
 const nextSite = () => ({ lat: +(siteLat += 0.05).toFixed(3), lon: -97.66 });
 

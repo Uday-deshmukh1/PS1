@@ -11,7 +11,7 @@ const MAX_SAMPLES_PER_CALL = 40;
 const MAX_SAMPLE_DIST_KM = 15;
 
 const MAX_CAMERA_HEIGHT_M = 25_000;
-
+/** @type {Cesium.Cartographic} Scratch for probe coordinates. */
 const _scratchProbe = new Cesium.Cartographic();
 
 if (typeof window !== 'undefined') {
@@ -21,6 +21,13 @@ if (typeof window !== 'undefined') {
   });
 }
 
+/**
+ * True when a VISIBLE 3D tileset in the scene reports its streaming queue
+ * drained (tilesLoaded) — the mirror of cctv.js's projectionTilesReady.
+ * Walks top-level primitives only (a handful; once per poll).
+ * @param {Cesium.Scene} scene
+ * @returns {boolean}
+ */
 function _visibleTilesetLoaded(scene) {
   try {
     const prims = scene.primitives;
@@ -40,6 +47,21 @@ function _approxKm(lat1, lon1, lat2, lon2) {
   return Math.hypot(dLat, dLon);
 }
 
+/**
+ * Samples the rendered mesh height for the coarse cells containing `points`,
+ * one-shot per cell, budget-capped, viewer-proximity-gated. Call ONCE per
+ * layer poll (never per contact, never per frame). Synchronous — Cesium's
+ * sampleHeight is a CPU-side query against loaded tiles.
+ *
+ * @param {Cesium.Scene|undefined} scene - The scene (skipped when absent/torn down).
+ * @param {Array<{lat: number, lon: number}>} points - Contact/waypoint coords.
+ * @param {object} [options]
+ * @param {Array<object>} [options.excludeObjects] - Own billboards/models to
+ *   exclude from the probe (Cesium matches instances/.primitive/.id — pass
+ *   Billboard and Model instances, NOT collections).
+ * @param {number} [options.viewerLat] @param {number} [options.viewerLon]
+ *   Viewer subpoint (computed once by the caller's poll).
+ */
 export function sampleMeshFloorCells(scene, points, { excludeObjects = [], viewerLat, viewerLon } = {}) {
   if (!meshFloorPreferred()) return;
   if (!scene || typeof scene.sampleHeight !== 'function') return;

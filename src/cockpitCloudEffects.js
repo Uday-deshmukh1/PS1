@@ -480,6 +480,12 @@ export class CockpitCloudEffectsController {
     };
   }
 
+  /**
+   * Hidden-state gate (perf wave 2): pause the independent cloud rAF while
+   * the document is hidden; resume it on return if cockpit mode is still up.
+   * @param {boolean} suspended
+   * @returns {void}
+   */
   setSuspended(suspended) {
     this.suspended = Boolean(suspended);
     if (this.suspended) {

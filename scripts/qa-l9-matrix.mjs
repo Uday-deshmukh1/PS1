@@ -48,6 +48,15 @@ const skip = (detail, tag = 'OWNER-RUN') => ({ status: SKIP, detail, tag });
 const OUTCOMES = new Set([PASS, PASS_SKIPS, FAIL, CRASH, SKIP]);
 const SKIP_TAGS = new Set(['OWNER-RUN', 'ENV', 'CHEAP', 'N/A']);
 
+/**
+ * Every verdict passes through here before it is recorded. A malformed result
+ * — undefined, a non-object, an unknown status, a SKIP with no tag — used to
+ * render as `SKIPPED[undefined]`, land in no counter, and leave the run green.
+ * A runner that cannot classify its own result has verified nothing, so it
+ * reports HARNESS-CRASH against itself.
+ * @param {unknown} res The raw verdict a check returned.
+ * @returns {{status: string, detail: string, tag?: string}} A valid verdict.
+ */
 function normalizeVerdict(res) {
   if (!res || typeof res !== 'object' || Array.isArray(res)) {
     return crash(`the runner produced a malformed verdict (${res === undefined ? 'undefined' : JSON.stringify(res)?.slice(0, 80)}) — this check verified nothing`);
@@ -105,12 +114,25 @@ const CREDIT_EXEMPT_LAYERS = {
   annotations: 'user-drawn marks; no third-party data',
 };
 
+/** @returns {{regex: RegExp}|{exempt: string}|null} null = unmapped (fails closed). */
 function requiredCreditFor(layerId) {
   if (CREDIT_EXPECTATIONS[layerId]) return { regex: CREDIT_EXPECTATIONS[layerId] };
   if (CREDIT_EXEMPT_LAYERS[layerId]) return { exempt: CREDIT_EXEMPT_LAYERS[layerId] };
   return null;
 }
 
+/**
+ * Evaluate a package.json `engines.node` range against a version, without
+ * pulling in semver. Supports the comparator forms this repo uses:
+ * `>=24.14.0 <25 || >=26 <27`.
+ *
+ * Checking only the major version passed Node 24.0.0 against a `>=24.14.0`
+ * floor — the floor exists because the allocation budgets are calibrated, so
+ * "close enough" is exactly the wrong answer for a release gate.
+ * @param {string} version e.g. "24.19.0"
+ * @param {string} range e.g. ">=24.14.0 <25 || >=26 <27"
+ * @returns {?boolean} null when the range uses syntax this cannot evaluate.
+ */
 function satisfiesEngines(version, range) {
   const parse = (v) => String(v).trim().replace(/^[v=]+/, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
   const cmp = (a, b) => {
@@ -134,11 +156,31 @@ function satisfiesEngines(version, range) {
   return unsupported && !ok ? null : ok;
 }
 
+/**
+ * Does a `node --version` string name the runtime the allocation budgets are
+ * calibrated for? A3 pins the binary it actually invoked, because npm can
+ * re-resolve the interpreter from PATH and hand the gate a different Node than
+ * the one the check believes it selected.
+ * @param {string} version e.g. "v24.19.0"
+ * @returns {boolean} true only for a parseable Node 24.
+ */
 function isCalibratedAllocationRuntime(version) {
   const [maj] = String(version || '').trim().replace(/^v/, '').split('.').map((n) => Number.parseInt(n, 10));
   return maj === 24;
 }
 
+/**
+ * Did C10's traffic measurement expire before the flow fetch landed?
+ *
+ * The same discrimination C11 makes for the bundled layers: "still loading when
+ * my budget expired" is not "empty". The discriminator is whether the flow
+ * request ever completed — NOT whether the answer was empty — so a result that
+ * landed and is empty keeps failing. That empty-but-landed shape is the
+ * Overpass-outage signature (no road graph to colour: tiles fetched, nothing
+ * coloured), and it must stay a FAIL.
+ * @param {object} stats the traffic layer's getStats() snapshot.
+ * @returns {boolean} true when the check observed no flow fetch at all.
+ */
 function trafficFlowInconclusive(stats) {
   const s = stats || {};
   return s.mode === 'live'
@@ -201,11 +243,25 @@ const COCKPIT_RE = /^[^\S\n]*RESULT:[^\S\n]*(READY|NOT_READY)[^\S\n]*\((\d+)[^\S
 const FLOOR_RE = /^[^\S\n]*VERDICT:[^\S\n]*(PASS|INCONCLUSIVE|FAIL)[^\S\n]*$/gm;
 const OVERLAY_RE = /^[^\S\n]*Summary:[^\S\n]*(\d+)[^\S\n]+measured[^\S\n]*·[^\S\n]*(\d+)[^\S\n]+skipped[^\S\n]*·[^\S\n]*(\d+)[^\S\n]+errors[^\S\n]*$/gm;
 
+/**
+ * Collect EVERY complete verdict line in a transcript.
+ *
+ * A harness must emit exactly one. Zero means it never reported; more than one
+ * means its output is self-contradictory (two scoreboards) or duplicated, and
+ * a runner that silently takes the first is choosing which truth to believe.
+ * @param {RegExp} re A /gm/-flagged, line-anchored verdict pattern.
+ * @param {string} text The transcript to scan.
+ * @returns {RegExpExecArray[]} All matches, in order.
+ */
 function allVerdictLines(re, text) {
   re.lastIndex = 0;
   return [...String(text || '').matchAll(re)];
 }
 
+/**
+ * Enforce "exactly one complete verdict line" across stdout and stderr.
+ * @returns {{matches: RegExpExecArray[], verdict: ?object}} verdict set = stop.
+ */
 function soleVerdict(re, kind, { out, err }) {
   const matches = [...allVerdictLines(re, out), ...allVerdictLines(re, err)];
   if (matches.length > 1) {
@@ -263,6 +319,16 @@ function readCockpit({ code, out, err, timedOut }) {
   return pass('READY, 0 failures');
 }
 
+/**
+ * A check may declare KNOWN CONDITIONS: an evidence-gated one-line
+ * classification for a non-passing verdict. The note explains a failure; it
+ * NEVER changes it. A condition only applies when its pattern is actually
+ * present in the harness transcript, so it cannot become a blanket excuse.
+ * @param {{status: string}} verdict The verdict to annotate.
+ * @param {{when: RegExp, note: string}[]} conditions Declared conditions.
+ * @param {string} transcript The harness stdout+stderr.
+ * @returns {{status: string}} The same verdict, possibly with `.note`.
+ */
 function applyKnownConditions(verdict, conditions, transcript) {
   if (!verdict || verdict.status === PASS || !Array.isArray(conditions)) return verdict;
   const hit = conditions.find((c) => c.when.test(transcript || ''));
@@ -1301,6 +1367,7 @@ async function runBrowserGroup(record) {
   });
 
   await step('C10', async () => {
+    // Traffic is viewport-scoped: enabling it from a global camera asks for a
 
     await evalBounded(async () => {
       const g = window.__godsEyeView;
@@ -1330,6 +1397,7 @@ async function runBrowserGroup(record) {
   });
 
   await step('C11', async () => {
+    // These are GLOBAL datasets and their rendered counts are viewport-scoped.
 
     await evalBounded(async () => {
       const g = window.__godsEyeView;
@@ -1376,6 +1444,8 @@ async function runBrowserGroup(record) {
       loadNote = ` (under load: ${out.join(', ')}; on a quiet stage: ${retried.join(', ')} — the zero reading was load-related suppression, not a render failure)`;
     }
     zero = [];
+
+    // from a global camera, so fly to a tight box over a known base cluster
 
     const box = { name: 'San Diego / Coronado', lat: 32.70, lon: -117.18, span: 0.6 };
     const api = await jget(`/api/military-installations?south=${(box.lat - box.span).toFixed(5)}&west=${(box.lon - box.span).toFixed(5)}&north=${(box.lat + box.span).toFixed(5)}&east=${(box.lon + box.span).toFixed(5)}`, { timeoutMs: 60000 })
@@ -1588,6 +1658,10 @@ async function runBrowserGroup(record) {
     if (!foundR.ok) return crash(`could not look for the reset-to-globe control: ${foundR.reason}`);
     const found = foundR.value;
     if (!found) return fail('#reset-globe-view is missing from the DOM (L6 shipped it)');
+
+    // Uses the app's own camera facade rather than a Cesium global.
+
+    // and the inherited camera happened to already be above the global
 
     const setupR = await mustEval(async () => {
       const g = window.__godsEyeView;

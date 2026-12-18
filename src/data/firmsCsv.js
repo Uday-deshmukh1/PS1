@@ -8,6 +8,13 @@ const WINDOW_MS = 24 * HOUR_MS;
 
 const FORWARD_SLACK_MS = 2 * HOUR_MS;
 
+/**
+ * Cheap "is this actually FIRMS CSV?" check. HTML error pages (first
+ * non-whitespace char `<`) and text errors like "Invalid MAP_KEY" fail it;
+ * any payload whose first line carries the expected header fields passes.
+ * @param {string} text - Raw upstream response body.
+ * @returns {boolean}
+ */
 export function isLikelyCsv(text) {
   if (typeof text !== 'string') return false;
   const trimmed = text.trimStart();
@@ -18,6 +25,19 @@ export function isLikelyCsv(text) {
   return REQUIRED_HEADER_FIELDS.every((required) => fields.includes(required));
 }
 
+/**
+ * Parse a FIRMS area CSV payload into flat detection records.
+ *
+ * Tolerates CRLF, trailing newlines, and malformed rows (skipped). A
+ * header-only payload parses to `[]`. Non-CSV input (HTML/error text — see
+ * {@link isLikelyCsv}) returns `null` so callers can distinguish "no fires"
+ * from "upstream failure".
+ *
+ * @param {string} text - Raw CSV payload.
+ * @returns {?Array<{lat: number, lon: number, frp: number, confidence: string|number,
+ *   brightness: number, brightnessTi5: number, daynight: string, acqDate: string,
+ *   acqTime: string, satellite: string, instrument: string}>} Records, or null for non-CSV.
+ */
 export function parseFirmsCsv(text) {
   if (!isLikelyCsv(text)) return null;
   const lines = text.split('\n');
@@ -66,6 +86,13 @@ export function parseFirmsCsv(text) {
   return records;
 }
 
+/**
+ * Convert FIRMS acq_date ("YYYY-MM-DD") + acq_time (unpadded "HHMM", UTC)
+ * into epoch milliseconds. "1006" → 10:06Z; "45" → 00:45Z; "0" → 00:00Z.
+ * @param {string} acqDate - Acquisition date.
+ * @param {string|number} acqTime - Acquisition time, unpadded HHMM.
+ * @returns {number} Epoch ms, or NaN when unparseable.
+ */
 export function acquisitionMsUtc(acqDate, acqTime) {
   if (typeof acqDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(acqDate)) return NaN;
   const timeText = String(acqTime ?? '').trim();
@@ -80,6 +107,15 @@ export function acquisitionMsUtc(acqDate, acqTime) {
   return Date.UTC(year, month - 1, day, hours, minutes);
 }
 
+/**
+ * Keep only records acquired within `[nowMs − 24 h, nowMs + 2 h]` (inclusive).
+ * The 2 h forward slack absorbs upstream/local clock skew; records with an
+ * unparseable acquisition time are dropped. Timestamps are memoized per
+ * unique date:time pair — granule timestamps repeat heavily.
+ * @param {Array<{acqDate: string, acqTime: string|number}>} records - Parser records.
+ * @param {number} nowMs - Reference epoch milliseconds.
+ * @returns {Array<Object>} Filtered records (original objects, order preserved).
+ */
 export function filterTrailing24h(records, nowMs) {
   if (!Array.isArray(records) || !Number.isFinite(nowMs)) return [];
   const oldest = nowMs - WINDOW_MS;

@@ -135,6 +135,27 @@ export function parseWindowsUserSid(stdout) {
     : null;
 }
 
+/**
+ * The admission gate for the Provider Settings endpoints — pure, exported so
+ * every refusal below is pinned by a unit assertion rather than a review note.
+ *
+ * Why each check exists:
+ *  - sharing signals: any tunnel/LAN sharing mode disables the surface
+ *    outright — a credential-writing endpoint has no business existing on a
+ *    shared instance, and tunnel traffic reaches the server FROM loopback, so
+ *    the socket check below cannot carry that boundary alone;
+ *  - loopback socket: refuses LAN peers when the server is bound wide;
+ *  - local Host header: tunnel and DNS-rebinding traffic carries a foreign
+ *    Host even when the socket says loopback;
+ *  - exact same Origin on POST: a hostile web page can make a browser POST to
+ *    localhost, and a non-browser caller must not bypass that boundary merely
+ *    by omitting the header;
+ *  - JSON Content-Type on POST: forces cross-origin browsers into a CORS
+ *    preflight this server never answers, closing the simple-request CSRF
+ *    write primitive.
+ *
+ * @returns {{ok: true} | {ok: false, status: number, error: string}}
+ */
 export function admitKeySetupRequest({
   method,
   remoteAddress,
@@ -191,6 +212,7 @@ export function admitKeySetupRequest({
   return { ok: true };
 }
 
+/** @returns {Set<string>} every env var the panel is allowed to write. */
 export function knownKeySetupEnvVars() {
   const names = new Set();
   for (const entry of KEY_SETUP_KEYS) {
@@ -205,6 +227,14 @@ export function keySetupRequirement(id) {
   return `Needs ${entry.envVars.join(' + ')} — add it in Provider Settings`;
 }
 
+/**
+ * Decide whether a live provider value belongs to a source outside the store
+ * Provider Settings is allowed to edit. `wasExternalAtBoot` carries source
+ * provenance without carrying the credential itself; it closes the otherwise
+ * undecidable case where an exported value and a dotenv assignment happen to
+ * contain the same bytes.
+ * @param {{effectiveValue: unknown, storedValue: unknown, wasExternalAtBoot?: boolean}} input
+ */
 export function isKeySetupExternallyManaged({
   effectiveValue,
   storedValue,
@@ -215,6 +245,12 @@ export function isKeySetupExternallyManaged({
   return effective !== '' && (wasExternalAtBoot || effective !== stored);
 }
 
+/**
+ * Build the status payload the panel renders from: the registry, plus
+ * per-entry `set` resolved against the given environment. It never includes
+ * a value, suffix, or other credential material.
+ * @param {Record<string, string|undefined>} env e.g. process.env
+ */
 export function keySetupStatus(env = {}) {
   const keys = KEY_SETUP_KEYS.map((entry) => {
     const values = entry.envVars.map((name) => String(env[name] ?? '').trim());
@@ -237,6 +273,15 @@ export function keySetupStatus(env = {}) {
   };
 }
 
+/**
+ * Validate a POST body into a clean {ENV_VAR: value} map, or say exactly why
+ * not. Values must be single-line printable ASCII with no spaces — every real
+ * provider credential is — which is also what makes the raw `KEY=value` line
+ * below safe to write without quoting rules. A `null` value means REMOVE:
+ * the writer comments the assignment back out, returning the file to its
+ * template state for that key.
+ * @param {unknown} body Parsed JSON from the request.
+ */
 export function validateKeySetupUpdates(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return { ok: false, error: 'Body must be a JSON object of {ENV_VAR: value}' };
@@ -272,6 +317,22 @@ export function validateKeySetupUpdates(body) {
   return { ok: true, updates };
 }
 
+/**
+ * Upsert `KEY=value` lines into dotenv text, disturbing nothing else.
+ *
+ * Placement, per key: the LAST active assignment is replaced in place (last
+ * is what dotenv parsing lets win); failing that, the last commented-out
+ * assignment is uncommented in place, so a file copied from .env.example
+ * keeps its curated shape; failing both, the line is appended at the end
+ * under one shared header. Every untouched line — comments, blanks, other
+ * keys — survives byte for byte, and the result always ends in a newline.
+ *
+ * A `null` value REMOVES: every active assignment for that key is commented
+ * back out (`# KEY=`), returning the file to its template shape; a key with
+ * no active assignment is left untouched.
+ * @param {string} text Existing file content ('' births a new file).
+ * @param {Record<string, string|null>} updates Validated {ENV_VAR: value} map.
+ */
 export function upsertDotenvValues(text, updates) {
   const source = typeof text === 'string' ? text : '';
   const lines = source.length ? source.split(/\r?\n/) : [];

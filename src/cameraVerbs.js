@@ -77,6 +77,15 @@ export function prefersReducedMotion() {
   }
 }
 
+/**
+ * Frame-rate independent first-order approach (exponential smoothing).
+ * `1 - e^(-rate·dt)` rather than `rate·dt` so a dropped frame cannot overshoot.
+ * @param {number} current Current value (NaN adopts the target).
+ * @param {number} target Value to approach.
+ * @param {number} ratePerS Approach rate, 1/s.
+ * @param {number} dt Seconds elapsed.
+ * @returns {number} The smoothed value.
+ */
 export function approachValue(current, target, ratePerS, dt) {
   if (!Number.isFinite(current)) return target;
   if (!Number.isFinite(target)) return current;
@@ -84,11 +93,29 @@ export function approachValue(current, target, ratePerS, dt) {
   return current + (target - current) * k;
 }
 
+/**
+ * Share of the flight's runtime spent easing in (and again easing out).
+ * @param {number} durationS Flight duration.
+ * @returns {number} Ramp fraction in [0, ROUTE_RAMP_MAX_FRACTION].
+ */
 export function routeRampFraction(durationS) {
   if (!(durationS > 0)) return 0;
   return Math.min(ROUTE_RAMP_MAX_FRACTION, ROUTE_RAMP_S / durationS);
 }
 
+/**
+ * Trapezoid speed profile — smoothstep up, cruise, smoothstep down.
+ *
+ * Distance is the CLOSED-FORM integral of the speed curve, so position is
+ * exact (no per-frame accumulation drift) and speed is continuous everywhere:
+ * zero at both ends, and C¹ across the ramp/plateau joins because smoothstep
+ * has zero slope at 0 and 1. Waypoints are invisible to it — the profile is a
+ * function of arc length only, so nothing steps as a segment changes.
+ * @param {number} u Normalized time, 0..1.
+ * @param {number} r Ramp fraction from routeRampFraction().
+ * @returns {{distance: number, speed: number}} Arc fraction 0..1, and speed as
+ * a multiple of the plateau (cruise) speed.
+ */
 export function routeSpeedProfile(u, r) {
   const t = Math.min(1, Math.max(0, Number.isFinite(u) ? u : 0));
   if (!(r > 0)) return { distance: t, speed: 1 };
@@ -106,12 +133,27 @@ export function routeSpeedProfile(u, r) {
   return { distance: ((r / 2) + (t - r)) / area, speed: 1 };
 }
 
+/**
+ * Bank angle for a planned turn rate — proportional, capped, honest about zero.
+ * @param {number} turnRateDegS Planned turn rate, °/s (+ = turning right).
+ * @param {boolean} [reducedMotion] Flatten the roll entirely.
+ * @returns {number} Degrees of roll, + = right wing down.
+ */
 export function routeBankTargetDeg(turnRateDegS, reducedMotion = false) {
   if (reducedMotion || !Number.isFinite(turnRateDegS)) return 0;
   const raw = turnRateDegS * ROUTE_BANK_PER_DEG_S;
   return Math.max(-ROUTE_BANK_MAX_DEG, Math.min(ROUTE_BANK_MAX_DEG, raw));
 }
 
+/**
+ * Altitude offset around the route's mean AGL: a zero-mean breath over long
+ * straights, plus a small rise into turns for lookahead. Breathing fades out
+ * as the bank comes in so the two never fight.
+ * @param {number} arcM Distance travelled along the route.
+ * @param {number} bankFraction Current bank as a fraction of the cap, −1..1.
+ * @param {boolean} [reducedMotion] Flatten to a constant altitude.
+ * @returns {number} Metres to add to the mean AGL.
+ */
 export function routeAltitudeOffsetM(arcM, bankFraction, reducedMotion = false) {
   if (reducedMotion) return 0;
   const bank = Number.isFinite(bankFraction) ? Math.max(-1, Math.min(1, bankFraction)) : 0;
@@ -121,12 +163,34 @@ export function routeAltitudeOffsetM(arcM, bankFraction, reducedMotion = false) 
   return breath + (Math.abs(bank) * ROUTE_TURN_LIFT_M);
 }
 
+/**
+ * Eye height above the ellipsoid. The last word on terrain: whatever the
+ * shaping asks for, the eye stays ROUTE_MIN_CLEARANCE_M above the floor.
+ * @param {number} floorM Ground floor height at the camera.
+ * @param {number} offsetM Altitude shaping offset.
+ * @returns {number} Height above the ellipsoid.
+ */
 export function routeEyeHeightM(floorM, offsetM) {
   const base = Number.isFinite(floorM) ? floorM : 0;
   const shaped = base + ROUTE_CAMERA_HEIGHT_M + (Number.isFinite(offsetM) ? offsetM : 0);
   return Math.max(base + ROUTE_MIN_CLEARANCE_M, shaped);
 }
 
+/**
+ * Track the ground floor SMOOTHLY, in both directions.
+ *
+ * The floor is a staircase: cells are 0.001° (~111 m) and the dolly reads the
+ * max of the cell it is over and one ahead, so crossing a boundary can step
+ * several metres in one frame. Adopting a rise instantly — which terrain safety
+ * seems to argue for — turns every one of those steps into an altitude pop
+ * (measured: 21.7 m/s of vertical rate over otherwise flat downtown). Safety
+ * does not actually need it: the hard clamp in advanceRouteFlight is applied
+ * against the RAW sample, so the smoothed value only ever shapes the ride.
+ * @param {number} previousM Held floor.
+ * @param {number} sampledM Newly sampled floor (NaN keeps the held value).
+ * @param {number} dt Seconds elapsed.
+ * @returns {number} The floor to shape the flight over this frame.
+ */
 export function routeFloorHoldM(previousM, sampledM, dt) {
   if (!Number.isFinite(sampledM)) return previousM;
   if (!Number.isFinite(previousM)) return sampledM;
@@ -195,6 +259,18 @@ function horizontalChord(state, sA, sB, up, result) {
   return Cesium.Cartesian3.divideByScalar(result, len, result);
 }
 
+/**
+ * Signed angle from `a` to `b` about `up`; positive = turning RIGHT.
+ *
+ * At exactly 180° the cross product is zero and its sign is decided by
+ * floating-point signed zeros, so an out-and-back route would flip the bank
+ * direction frame to frame. A U-turn is resolved as a RIGHT turn, always —
+ * arbitrary, but deterministic, which is the property that matters.
+ * @param {Cesium.Cartesian3} a Unit horizontal direction turned FROM.
+ * @param {Cesium.Cartesian3} b Unit horizontal direction turned TO.
+ * @param {Cesium.Cartesian3} up Local up, the axis the turn is measured about.
+ * @returns {number} Radians, + = right.
+ */
 export function signedTurnRad(a, b, up) {
   const cross = Cesium.Cartesian3.cross(a, b, _turnCross);
   const sinLeft = Cesium.Cartesian3.dot(cross, up);
@@ -203,6 +279,16 @@ export function signedTurnRad(a, b, up) {
   return -Math.atan2(sinLeft, cosTurn);
 }
 
+/**
+ * Coarse floor cells along a stretch of the route, in travel order.
+ * Deduped to the house 0.001° grid and capped, so one flight can never issue an
+ * unbounded warm batch.
+ * @param {Object} state Route flight state (needs pts/cumM/totalM).
+ * @param {number} fromM Arc length to start collecting at.
+ * @param {number} spanM Metres of arc to cover.
+ * @param {number} [maxCells] Cap on the returned cells.
+ * @returns {Array<{lat: number, lon: number}>} Cells to warm.
+ */
 export function routeCorridorCells(state, fromM, spanM, maxCells = ROUTE_WARM_MAX_CELLS) {
   const out = [];
   if (!(state?.totalM > 0) || !(spanM > 0) || !(maxCells > 0)) return out;
@@ -235,6 +321,19 @@ function warmRouteCorridor(state, fromM, spanM) {
   return cells.length;
 }
 
+/**
+ * The floor to hold while the corridor is still cold.
+ *
+ * Cold is missing data, not flat ground, and the route's own vertices carry
+ * height 0 — so the previous fallback flew a Rocky Mountain route at 260 m
+ * above the ELLIPSOID. The camera's current position is, by construction,
+ * above the ground the user is looking at, so its height minus the cruise AGL
+ * is a floor we can defend. It is capped, because at globe scale the camera's
+ * altitude stops saying anything about the ground under it.
+ * @param {number} pathHeightM The route vertices' own height.
+ * @param {number} cameraHeightM Camera height at flight start, if known.
+ * @returns {number} A floor to hold until real terrain arrives.
+ */
 export function routeColdSeedFloorM(pathHeightM, cameraHeightM) {
   const base = Number.isFinite(pathHeightM) ? pathHeightM : 0;
   if (!Number.isFinite(cameraHeightM)) return base;
@@ -242,6 +341,32 @@ export function routeColdSeedFloorM(pathHeightM, cameraHeightM) {
   return Math.max(base, Math.min(base + ROUTE_UNKNOWN_FLOOR_CAP_M, implied));
 }
 
+/**
+ * Adopt the corridor's floor, from the cache or — failing that — from the
+ * rendered mesh directly.
+ *
+ * Runs at construction and again on every ARMING frame, because the corridor
+ * warm is fire-and-forget and this is how the dolly notices it landed. The
+ * per-frame part is cache READS (a Map lookup per cell); the mesh probe is
+ * latched to fire at most ONCE per flight, so a whole route costs at most
+ * ROUTE_MESH_PROBE_CELLS sampleHeight calls however long it arms.
+ *
+ * A partially warm corridor is NOT resolved. One cached cell says nothing
+ * about the ground under the other seven, and treating it as an answer let the
+ * dolly descend to 460 m over a 1,600 m surface. Every cell must be accounted
+ * for — by the cache, or by a probe that actually reached it.
+ *
+ * The probe is the answer to "what if the DEM never arrives at all", and it
+ * closes the hole in the case where the hole is observable: clipping requires
+ * terrain to BE rendered, and what is rendered is what sampleHeight reads. It
+ * reads the rendered surface at the CURRENT level of detail — rooftops and
+ * primitives included — which is a better estimate than nothing but is not a
+ * guaranteed upper bound. The per-frame raw-sample clamp remains the backstop.
+ * @param {Object} state Route flight state.
+ * @param {boolean} takeWhole Adopt the value outright (pre-departure) rather
+ * than easing onto it — a mid-flight arrival must never snap the eye.
+ * @returns {boolean} Whether the corridor's floor is now RESOLVED.
+ */
 function acquireCorridorFloor(state, takeWhole) {
   const cells = routeCorridorCells(state, state.traveled, ROUTE_WARM_START_M, ROUTE_MESH_PROBE_CELLS);
   if (!cells.length) return false;
@@ -284,6 +409,14 @@ function acquireCorridorFloor(state, takeWhole) {
   return true;
 }
 
+/**
+ * Highest rendered surface across a handful of corridor cells, with the number
+ * of cells that actually answered — a cell whose tiles are not streamed yet
+ * contributes nothing, and the caller must not mistake silence for flat ground.
+ * @param {Cesium.Scene|undefined} scene The live scene.
+ * @param {Array<{lat: number, lon: number}>} cells Cells to probe.
+ * @returns {{heightM: number, sampled: number, requested: number}} The reading.
+ */
 export function probeMeshFloorM(scene, cells) {
   const requested = Array.isArray(cells) ? cells.length : 0;
   const empty = { heightM: Number.NaN, sampled: 0, requested };
@@ -302,6 +435,21 @@ export function probeMeshFloorM(scene, cells) {
   return { heightM, sampled, requested };
 }
 
+/**
+ * Build the state for one cinematic route flight.
+ * @param {Object} options
+ * @param {Cesium.Cartesian3[]} options.pts Route vertices.
+ * @param {number[]} options.cumM Cumulative arc length per vertex.
+ * @param {string} [options.speed] slow | normal | fast.
+ * @param {Function|null} [options.floorFn] (latDeg, lonDeg) => floor metres.
+ * @param {Function|null} [options.warmFn] (cells) => void — corridor floor warm.
+ * @param {Function|null} [options.probeFn] (cells) => {heightM, sampled} —
+ * synchronous rendered-mesh probe, fired at most ONCE per flight and only for
+ * the cells the cached floor could not answer.
+ * @param {number} [options.cameraHeightM] Camera height at start, for the cold seed.
+ * @param {boolean} [options.reducedMotion] Flatten bank + altitude shaping.
+ * @returns {Object} Motion state for advanceRouteFlight().
+ */
 export function createRouteFlight({
   pts, cumM, speed = 'normal', floorFn = null, warmFn = null, probeFn = null,
   cameraHeightM = Number.NaN, reducedMotion = false,
@@ -359,6 +507,15 @@ export function createRouteFlight({
   return state;
 }
 
+/**
+ * Advance one dolly frame. Returns the camera pose to apply; the caller owns
+ * the viewer (so this stays testable without one).
+ * @param {Object} state From createRouteFlight().
+ * @param {number} dt Seconds elapsed.
+ * @returns {{finished: boolean, eye: Cesium.Cartesian3, direction: Cesium.Cartesian3,
+ *  up: Cesium.Cartesian3, bankDeg: number, heightM: number, aglM: number,
+ *  groundSpeedMps: number, progress: number}} The frame.
+ */
 export function advanceRouteFlight(state, dt) {
   const step = Math.min(0.25, Math.max(0, Number.isFinite(dt) ? dt : 0));
 
@@ -538,6 +695,16 @@ function clearLookAt() {
   try { _viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY); } catch {                     }
 }
 
+/**
+ * Put the horizon back.
+ *
+ * The route dolly is the only motion that rolls the camera, and Cesium keeps
+ * whatever world-space up vector it was last handed — so releasing a flight
+ * mid-bank leaves the user holding a tilted horizon until some later motion
+ * happens to level it. Heading, pitch and position are preserved; only the
+ * roll is taken out.
+ * @returns {boolean} Whether a roll was actually removed.
+ */
 function levelCameraRoll() {
   try {
     const cam = _viewer?.camera;
@@ -685,6 +852,12 @@ export function initCameraVerbs(viewer, getViewTargetCartesian) {
   }
 }
 
+/**
+ * move_camera implementation. Returns the house result shape; rejections are
+ * plain-English `ok:false` errors.
+ * @param {Object} args
+ * @param {Function|null} runNavigation Validated camera-authority transaction.
+ */
 export function moveCamera(args = {}, runNavigation = null) {
   const motion = String(args.motion || '').toLowerCase();
   const direction = args.direction ? String(args.direction).toLowerCase() : null;
@@ -768,12 +941,28 @@ export function moveCamera(args = {}, runNavigation = null) {
     : start();
 }
 
+/**
+ * Zoom while orbiting: scale the orbit RADIUS instead of letting the zoom
+ * fight the per-frame lookAt (field test: "zoom out did literally nothing").
+ * @param {number} factor  >1 zooms out (radius grows), <1 zooms in.
+ * @returns {boolean} true when an orbit consumed the zoom.
+ */
 export function adjustOrbitRange(factor) {
   if (!_active || _active.kind !== 'orbit' || !_active.hpr) return false;
   _active.hpr.range = Math.max(80, Math.min(5_000_000, _active.hpr.range * factor));
   return true;
 }
 
+/**
+ * fly_route implementation: dolly along an existing route annotation.
+ * @param {Array} annoList  — engine list() output (raw annos incl. `path`)
+ * @param {Object} args
+ * @param {Function|null} floorFn  (latDeg, lonDeg) => cached floor metres.
+ * @param {Function|null} runNavigation Validated camera-authority transaction.
+ * @param {Function|null} warmFn  (cells) => void — batch-warms the floor cells
+ * along the route corridor. Without it a cold cache has no protection: route
+ * vertices carry height 0, so an unwarmed mountain corridor reads as sea level.
+ */
 export function flyRoute(annoList, args = {}, floorFn = null, runNavigation = null, warmFn = null) {
   const speed = ROUTE_M_S[String(args.speed || 'normal').toLowerCase()] ? String(args.speed || 'normal').toLowerCase() : 'normal';
   const routes = (annoList || []).filter((a) => a.type === 'route' && Array.isArray(a.path) && a.path.length >= 2);

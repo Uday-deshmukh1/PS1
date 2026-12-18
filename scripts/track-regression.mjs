@@ -2154,6 +2154,8 @@ async function main() {
         v.scene.requestRender();
       });
 
+      // billboard's position radially — no Cesium global needed in-page) so
+
       const anchor = findBB('aaa002');
       if (!anchor) return { error: 'anchor aaa002 missing' };
       const p = anchor.position;

@@ -195,10 +195,11 @@ import {
   speedRulerTicks,
 } from './cockpitMath.js';
 
+/** Duration (ms) for shader intensity crossfade between style presets. */
 const TRANSITION_DURATION_MS = 500;
-
+/** Map of style name to its GLSL shader module for post-process stages. */
 const STYLES = { retro: retroShader, surveillance: nightVisionShader, thermal: thermalShader, anime: animeShader, noir: noirShader, snow: snowShader };
-
+/** Versioned localStorage namespace prefix to invalidate stale panel layouts. */
 const PANEL_LAYOUT_STORAGE_VERSION = 'v6';
 const SHARE_PANEL_STATE_SPECS = Object.freeze([
   { id: 'control-panel', pinnable: true },
@@ -211,7 +212,7 @@ const SHARE_PANEL_STATE_SPECS = Object.freeze([
   { id: 'pp-toggles' },
   { id: 'param-slider-panel' },
 ]);
-
+/** Standard map-view panels cleared out of the way on a fresh Cockpit entry. */
 const COCKPIT_ENTRY_COLLAPSE_PANEL_IDS = Object.freeze([
   'data-panel',
   'cctv-panel',
@@ -220,10 +221,14 @@ const COCKPIT_ENTRY_COLLAPSE_PANEL_IDS = Object.freeze([
   'global-context-panel',
   'radio-panel',
 ]);
-
+/**
+ * Position keys are versioned separately from collapsed-state keys so layout
+ * default changes (e.g. right-rail origin) can reset positions without also
+ * resetting every panel's open/closed preference.
+ */
 const PANEL_POSITION_STORAGE_VERSION = 'v8';
 const DETECTION_ALLOCATION_STORAGE_KEY = 'gev:detection-allocation:v1';
-
+/** Z ladder: panels promote within [100, 139]; voice pill 150, toast 200, clean-view-exit 300. */
 const PANEL_Z_BASE = 100;
 const PANEL_Z_MAX = 139;
 const COCKPIT_HEADING_SLEW_DPS = 28;
@@ -235,7 +240,8 @@ const COCKPIT_CAMERA_UPDATE_MS = 50;
 const COCKPIT_HUD_UPDATE_MS = 100;
 const COCKPIT_CONTEXT_UPDATE_MS = 250;
 const COCKPIT_LAYOUT_SETTLE_MS = 240;
-
+// Cockpit's Display/Radio strip hangs off the REC readout it shares the right
+// margin with, and never touches the briefing card underneath it.
 const COCKPIT_UTILITY_REC_GAP_PX = 12;
 const COCKPIT_UTILITY_SIGNAL_GAP_PX = 8;
 const COCKPIT_UTILITY_MIN_TOP_PX = 96;
@@ -268,7 +274,12 @@ const COCKPIT_BRIEF_PAGES = [
     source: 'OPENSTREETMAP · OPEN-METEO · UTC',
   },
 ];
-
+/**
+ * Fixed UI regions that can occupy the left accordion's vertical lane.
+ * Rectangles are filtered at runtime for visibility and horizontal overlap,
+ * so right-side/center controls do not reduce the lane unless they actually
+ * intersect it at the current viewport size.
+ */
 const LEFT_STACK_OBSTACLE_SELECTOR = [
   '#cockpit-hud .cockpit-topline',
   '#cockpit-hud .cockpit-topline > div',
@@ -294,7 +305,16 @@ const LEFT_STACK_OBSTACLE_SELECTOR = [
   '#pp-toggles',
   '#param-slider-panel',
 ].join(', ');
-
+/**
+ * Whether an element currently occupies screen space a layout must respect.
+ *
+ * A rect alone is not enough: `visibility: hidden` and `opacity: 0` (how the
+ * Intel HUD retires as a whole) leave the rect intact, so anything anchoring to
+ * a HUD readout must walk the ancestors as well.
+ *
+ * @param {Element|null|undefined} element - Candidate element.
+ * @returns {boolean} True when the element is painted and has area.
+ */
 function isRenderedOnScreen(element) {
   if (!element) return false;
   for (let node = element; node instanceof Element; node = node.parentElement) {
@@ -306,7 +326,11 @@ function isRenderedOnScreen(element) {
   const rect = element.getBoundingClientRect();
   return rect.width > 0 && rect.height > 0;
 }
-
+/**
+ * Fixed UI regions that can occupy the right control lane. Runtime rectangle
+ * filtering keeps the rail clear of whichever HUD variant is currently
+ * visible without tying the layout to one screen height.
+ */
 const RIGHT_STACK_OBSTACLE_SELECTOR = [
   '#cockpit-hud .cockpit-topline',
   '#cockpit-hud .cockpit-topline > div',
@@ -330,7 +354,7 @@ const RIGHT_STACK_OBSTACLE_SELECTOR = [
   '#command-dock',
   '#gev-voice-control',
 ].join(', ');
-
+/** Display labels shown in the mini-status readout for each active style. */
 const STYLE_STATUS_LABELS = {
   normal: 'NORMAL',
   retro: 'CRT',
@@ -340,15 +364,42 @@ const STYLE_STATUS_LABELS = {
   noir: 'NOIR',
   snow: 'SNOW',
 };
-
+/**
+ * The tactical detection look: Dense at 75%.
+ *
+ * Owner playtest 2026-08-18: "detection mode… 75% weighted, with the 16% fade
+ * and 5% outside, whatever we had. I want that as the default. It should just
+ * happen." Fade and outside opacity live in GLOBAL_POST_DEFAULTS, so "whatever
+ * we had" still needs nothing here — but they are 7% and 1% now, the outside
+ * default having moved 5 → 3 → 1 as the owner locked final tuning after field trials (2026-08-24). What the quote asked for is the
+ * baseline of the day, not the two numbers it happened to name.
+ *
+ * ONE object, shared by the first-load baseline below, by every military style,
+ * AND by the Contacts context mode (which OWNS detection while active and
+ * restores the prior state on exit — see contactsDetectionPolicy.js). Cockpit
+ * deliberately does NOT touch detection: entering it with SPARSE selected leaves
+ * SPARSE. Declared ahead of GLOBAL_POST_DEFAULTS because that baseline now reads
+ * from it.
+ */
 const MILITARY_DETECTION_PRESET = Object.freeze({ mode: 'dense', densityPct: 75 });
 
+/** Baseline post-processing settings applied on first load (before share-link restore). */
 const GLOBAL_POST_DEFAULTS = {
   bloom: { enabled: false, intensity: BLOOM_INTENSITY_DEFAULT },
   sharpen: { enabled: true, intensity: 49 },
   hudVariant: 'tactical',
   hudVisible: true,
-
+  // Detection is ON for EVERY style on a first run, Normal included (owner
+  // directive 2026-08-22: "detect should also be on by default"). It is the
+  // same preset object the military styles and Contacts already apply, so there
+  // is one tactical look, not several that can drift.
+  //
+  // This is a first-LOAD baseline, not an override: `_applyGlobalPostDefaults`
+  // runs before any share-link restore, so a link's `dm`/`dd` still lands on top
+  // of it. It also deliberately leaves `_detectionUserOverridden` alone — the
+  // flag means the OPERATOR hand-edited detection, and a factory default is not
+  // that. Turning detection off by hand therefore still sets the flag and still
+  // suppresses the military-style auto-enable for the rest of the session.
   detectionMode: MILITARY_DETECTION_PRESET.mode.toUpperCase(),
   detectionDensity: MILITARY_DETECTION_PRESET.densityPct,
   detectionAllocation: 'ELASTIC',
@@ -357,6 +408,7 @@ const GLOBAL_POST_DEFAULTS = {
   celestialRing: false,
 };
 
+// Tactical style defaults applied when users select military style presets.
 const STYLE_PRESET_DEFAULTS = {
   retro: {
     bloom: { enabled: false, intensity: BLOOM_INTENSITY_DEFAULT },
@@ -404,7 +456,12 @@ const STYLE_PRESET_DEFAULTS = {
   },
 };
 
-const SHARPEN_SHADER =            `
+/**
+ * GLSL fragment shader implementing an unsharp-mask sharpening filter.
+ * Samples a 3x3 neighborhood, computes box blur, then adds the
+ * difference (center - blur) scaled by `amount` for edge enhancement.
+ */
+const SHARPEN_SHADER = /* glsl */ `
   uniform sampler2D colorTexture;
   uniform vec2 colorTextureDimensions;
   uniform float amount;
@@ -430,8 +487,37 @@ const SHARPEN_SHADER =            `
   }
 `;
 
+/**
+ * Central UI orchestrator for the God's Eye View application.
+ *
+ * Responsibilities:
+ * - CesiumJS PostProcessStage pipeline: registers per-style GLSL stages
+ *   (NVG, FLIR, CRT, anime, noir, snow) and manages intensity crossfades.
+ * - Bloom and sharpen post-processing toggle/intensity control.
+ * - Draggable/collapsible panel system with localStorage persistence,
+ *   z-order stacking, and viewport-clamped positioning.
+ * - CCTV panel: camera selection, coverage toggle, projection, calibration
+ *   sliders, auto-hop, and summary typewriter effect.
+ * - Location bar with city/POI preset pills, QWERTY key navigation,
+ *   geocoding search, and inter-city world-jump transitions.
+ * - Orbit controller integration for POI fly-around.
+ * - Recording mode with safe-frame overlay and HUD mode switching.
+ * - Share link encoding/decoding (delegates to ShareLinkManager).
+ * - Detection overlay mode cycling and density tuning.
+ * - Toast notification system.
+ * - Intel HUD lifecycle and variant switching.
+ */
+
+/** Shortest-wrap signed degrees, for heading offsets typed as absolute values. */
 const signedNormalizeDeg = (deg) => ((((deg + 180) % 360) + 360) % 360) - 180;
 
+/**
+ * Field definitions for the CCTV click-to-edit pose readout. Chips DISPLAY the
+ * camera's EFFECTIVE pose (not raw offsets — "HDG 135.0°" instead of the old
+ * "HEADING 0°" nonsense); typed values convert back to calibration offsets
+ * against the frozen basePose. ΔN/ΔE stay offset-denominated (absolute lat/lon
+ * typing is user-hostile).
+ */
 const CCTV_CAL_FIELDS = {
   heading: {
     label: 'HDG', unit: '°', decimals: 1,
@@ -704,6 +790,9 @@ class CockpitViewController {
     this.scratchTargetCartographic = new Cesium.Cartographic();
     this._listenerRemovers = [];
 
+    // Camera mutations belong before scene update/culling. Changing the camera
+    // from preRender makes 3D Tiles discover a new view after traversal and can
+    // create a self-sustaining refinement loop under a moving cockpit camera.
     this._listenerRemovers.push(
       viewer.scene.preUpdate.addEventListener(() => this.update()),
       viewer.trackedEntityChanged.addEventListener(() => {
@@ -779,7 +868,8 @@ class CockpitViewController {
   }
 
   readAircraftInfo() {
-
+    // In cockpit mode the controller takes the entity off `viewer.trackedEntity`
+    // (see update()), so the cockpit's own handle is the tracked identity there.
     const trackedEntity = this.viewer?.trackedEntity || this.trackedEntity;
     return resolveTrackedAircraftInfo({
       civilian: flightsLayer.getTrackedInfo?.() || null,
@@ -800,6 +890,12 @@ class CockpitViewController {
     }));
   }
 
+  /**
+   * TR-3B Easter egg: flip the tracked contact between its real silhouette and
+   * the black triangle. The registry owns the session state; the owning layer
+   * re-derives what renders.
+   * @returns {boolean} True when a tracked contact was converted/restored.
+   */
   toggleTrackedTr3b() {
     const info = this.readAircraftInfo();
     const icao24 = String(info?.icao24 || '').trim();
@@ -807,11 +903,17 @@ class CockpitViewController {
     toggleTr3b(icao24);
     const layer = info.layerId === 'military' ? militaryFlightsLayer : flightsLayer;
     layer.refreshTr3b?.(icao24);
-    this._tr3bSignature = null;
+    this._tr3bSignature = null; // force the chip to repaint on the next sync
     this.syncTr3bToggle(info);
     return true;
   }
 
+  /**
+   * Show the 🛸 chip whenever a contact is tracked (its own gate — converting
+   * does not depend on the cockpit entry policy) and mirror the conversion
+   * state. Change-only DOM writes: this runs on the preUpdate cadence.
+   * @param {object|null} info Tracked-aircraft descriptor, or null.
+   */
   syncTr3bToggle(info) {
     if (!this.tr3bToggle) return;
     const icao24 = String(info?.icao24 || '').trim();
@@ -830,7 +932,9 @@ class CockpitViewController {
     const trackedContact = !!(info && this.viewer.trackedEntity?.position);
     this.syncTr3bToggle(trackedContact ? info : null);
     const available = !!(this.isEntryAllowed() && trackedContact);
-
+    // Change-only DOM writes: this runs on a preUpdate cadence, and
+    // unconditional `hidden` assignments invalidate style/layout every frame
+    // even when nothing changed. (perf item 9)
     if (this._entryAvailable === available) return;
     this._entryAvailable = available;
     if (this.entry) this.entry.hidden = !available;
@@ -838,6 +942,12 @@ class CockpitViewController {
     if (this.resetGlobeButton) this.resetGlobeButton.hidden = true;
   }
 
+  /**
+   * Navigate Contacts through one Cockpit-owned funnel. A short grace window
+   * covers feed-refresh handoffs where the old source releases before the new
+   * source publishes its entity; trackedEntityChanged adopts synchronously as
+   * soon as the replacement exists, so the normal path does not wait.
+   */
   navigateContext(direction, options = {}) {
     const method = direction < 0 ? 'navigatePrevious' : 'navigateNext';
     const wasActive = this.active;
@@ -852,6 +962,7 @@ class CockpitViewController {
     return true;
   }
 
+  /** Adopt a newly selected aircraft without ever leaving Cockpit. */
   _adoptTrackedEntity(nowMs, suppliedInfo = null) {
     const nextEntity = this.viewer.trackedEntity;
     if (!this.active || !nextEntity?.position || nextEntity === this.trackedEntity) return false;
@@ -936,7 +1047,7 @@ class CockpitViewController {
     this.entryFocusOrigin = document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null;
-
+    // Retire deferred navigation before cancelFlight can run its callbacks.
     this.onCameraTakeover?.();
     this.viewer.camera.cancelFlight();
     this.trackedEntity = entity;
@@ -956,12 +1067,16 @@ class CockpitViewController {
     this.cockpitAnchorValid = false;
     this.lastCameraUpdateMs = 0;
     this.active = true;
-
+    // Cockpit animates the camera from preUpdate every frame — preUpdate only
+    // runs on rendered frames, so idle mode would freeze the cockpit solid.
+    // (perf wave 2)
     holdContinuousRender('cockpit');
     this.viewer.trackedEntity = undefined;
     this.viewer.scene.screenSpaceCameraController.enableInputs = false;
     document.body.classList.add('cockpit-mode');
-
+    // Activation writes entry/quick/map visibility directly, bypassing
+    // syncEntry's change-only cache — invalidate it so the exit-path
+    // syncEntry re-applies every write (notably re-hiding mapViewButton).
     this._entryAvailable = undefined;
     if (this.entry) this.entry.hidden = true;
     if (this.tr3bToggle) {
@@ -1045,7 +1160,11 @@ class CockpitViewController {
 
   update() {
     if (!this.active) {
-
+      // Entry availability changes on a human timescale (tracking start/stop,
+      // info arriving after a poll) — polling it every rendered frame ran
+      // readAircraftInfo() + DOM pokes at display rate in plain map mode.
+      // 250 ms keeps the chip imperceptibly fresh; trackedEntityChanged still
+      // fires syncEntry immediately on the events that matter. (perf item 9)
       const nowMs = performance.now();
       if (nowMs - (this._lastEntrySyncMs || 0) >= 250) {
         this._lastEntrySyncMs = nowMs;
@@ -1057,6 +1176,9 @@ class CockpitViewController {
     const nowMs = performance.now();
     const info = this.readAircraftInfo();
 
+    // Adopt a newly selected track before the camera cadence gate. A context
+    // NEXT/PREV selection can otherwise spend one frame driving the old
+    // aircraft with the new aircraft's metadata.
     this._adoptTrackedEntity(nowMs, info);
     if (!info || !this.trackedEntity || !this.viewer.entities.contains(this.trackedEntity)) {
       if (nowMs < this.contextNavigationDeadlineMs) return;
@@ -1081,12 +1203,21 @@ class CockpitViewController {
       this.cockpitAnchorValid = true;
     }
 
+    // First-person motion cannot use the delayed feed correction as a raw
+    // camera destination: a harmless icon re-anchor becomes a whole-world
+    // surge/reversal in cockpit view. Advance the camera anchor inertially
+    // from the reported course/speed and converge on the authoritative layer
+    // display position at a bounded rate. This preserves the layer's required
+    // 15/30-second interpolation and per-frame cache without exposing its
+    // sample-boundary corrections to the camera.
     const headingRad = Cesium.Math.toRadians(this.heading ?? 0);
     const pitchRad = Cesium.Math.toRadians(COCKPIT_VIEW_PITCH_DEG);
     const speedMps = Number.isFinite(info.velocityMps) ? Math.max(0, info.velocityMps) : 0;
 
     if (info.stale) {
-
+      // A feed backoff has no authoritative velocity epoch to advance from.
+      // Hold the cockpit on the exact layer-rendered position so the camera
+      // cannot coast away while the icon correctly remains fixed.
       Cesium.Cartesian3.clone(target, this.cockpitAnchor);
     } else {
       Cesium.Transforms.eastNorthUpToFixedFrame(
@@ -1112,6 +1243,11 @@ class CockpitViewController {
       }
     }
 
+    // The inertial anchor is independent of the layer's render-floor clamp and
+    // can otherwise coast into a photoreal mesh while a landing contact is
+    // between fixes. Clamp it against the same mesh-first shared floor used by
+    // aircraft rendering. For a slow contact whose floor cell is still cold,
+    // its already-clamped render position is a conservative temporary floor.
     const anchorCartographic = Cesium.Cartographic.fromCartesian(
       this.cockpitAnchor, Cesium.Ellipsoid.WGS84, this.scratchAnchorCartographic,
     );
@@ -1137,7 +1273,9 @@ class CockpitViewController {
         if (!Number.isFinite(cockpitFloorM)) {
           if (!this.surfaceWaitStartedMs) this.surfaceWaitStartedMs = nowMs;
           if (!cockpitSurfaceWaitExpired(nowMs, this.surfaceWaitStartedMs, COCKPIT_GROUND_WAIT_TIMEOUT_MS)) {
-
+            // Keep the already-safe map camera in place while the photoreal
+            // surface under a parked aircraft is acquired. The bounded wait
+            // prevents a permanently cold mesh cell from freezing cockpit.
             this.surfaceAcquiring = true;
             this.surfaceFallback = false;
             if (cockpitUiUpdateDue(nowMs, this.lastHudUpdateMs, COCKPIT_HUD_UPDATE_MS)) {
@@ -1176,6 +1314,7 @@ class CockpitViewController {
       }
     }
 
+    // Rebuild the local frame at the stabilized anchor after advancing it.
     Cesium.Transforms.eastNorthUpToFixedFrame(
       this.cockpitAnchor, Cesium.Ellipsoid.WGS84, this.scratchEnu,
     );
@@ -1206,6 +1345,8 @@ class CockpitViewController {
     Cesium.Cartesian3.multiplyByScalar(this.scratchTarget, COCKPIT_UP_OFFSET_M, this.scratchTarget);
     Cesium.Cartesian3.add(this.scratchCamera, this.scratchTarget, this.scratchCamera);
 
+    // Recheck at the final forward-offset camera coordinate because a taxiing
+    // aircraft can cross into an adjacent coarse floor cell between updates.
     const cameraCartographic = Cesium.Cartographic.fromCartesian(
       this.scratchCamera, Cesium.Ellipsoid.WGS84, this.scratchCameraCartographic,
     );
@@ -1405,18 +1546,22 @@ class CockpitViewController {
         installationCoverage,
       );
     }
-
+    // Navigation stays wired in every state — the operator must always be able
+    // to step off the current contact from the panel that hosts the controls.
     if (this.contextPrevious) this.contextPrevious.disabled = !snapshot.navigation?.canPrevious;
     if (this.contextNext) this.contextNext.disabled = !snapshot.navigation?.canNext;
 
     if (readout.contactLost) {
-
+      // The subject left its source. Every number below is measured against a
+      // position that stopped updating, so hold the last rendered readout and
+      // say so instead of re-deriving stale geometry as if it were live.
       const enteringLost = this.context.dataset.state !== 'lost';
       this.context.dataset.state = 'lost';
       if (this.contextUncertainty) {
         this.contextUncertainty.textContent = 'CONTACT LOST · LAST KNOWN READOUT · NOT AN ALL-CLEAR';
       }
-
+      // The cue changes the footer's height; re-run layout once on the way in
+      // rather than every frame the contact stays lost.
       if (enteringLost) this.scheduleContextLayout();
       this.pushCockpitSignal(
         'context-status',
@@ -1460,6 +1605,11 @@ class CockpitViewController {
       );
     }
 
+    // The arrow and BRG are nose-relative to the tracked aircraft. When the
+    // subject is a vessel, an installation, or another aircraft, the rest of
+    // this row is measured from that subject — so the aircraft-frame half is
+    // dashed rather than presented alongside subject-frame distances as if the
+    // two shared an origin.
     let relative = null;
     if (readout.aircraftRelative
       && closest?.position && Number.isFinite(info.latitude) && Number.isFinite(info.longitude)) {
@@ -1770,7 +1920,11 @@ class CockpitViewController {
         contacts.push({
           key: `flight:${cohort.id}:${id}`,
           tone: cohort.id === 'military' ? 'nearby military' : 'nearby',
-
+          // `id` above is IDENTITY (the ICAO hex). Display must not reuse it:
+          // the row's own `id` already carries the layer's label convention
+          // (callsign → registration → hex), so a callsign-less enriched
+          // contact reads as its registration here too. Same helper the
+          // Context panel's nearest list uses.
           title: formatAwarenessLabel(item),
           detail: `${cohort.id === 'military' ? 'MILITARY FLIGHT' : 'COMMERCIAL FLIGHT'} · ${
             Number.isFinite(item.distanceM)
@@ -1903,7 +2057,12 @@ class CockpitViewController {
       const collapsedHeight = collapsedLauncher
         ? Math.max(COCKPIT_UTILITY_LAUNCHER_MIN_HEIGHT_PX, collapsedLauncher.scrollHeight)
         : 0;
-
+      // Cockpit owns this anchor outright. The strip used to inherit the left
+      // accordion's committed top, which is solved against left-lane obstacles
+      // and dropped the strip straight through the briefing card below it.
+      // The readout only anchors the strip while it is genuinely on screen:
+      // the Minimal variant drops it with `display:none`, but HUD Off hides the
+      // whole Intel HUD with `visibility`/`opacity`, which keeps its rect.
       const recReadout = document.querySelector('#intel-hud .hud-top-right');
       const recBounds = isRenderedOnScreen(recReadout) ? recReadout.getBoundingClientRect() : null;
       const utilityAnchor = resolveCockpitUtilityAnchor({
@@ -1951,7 +2110,10 @@ class CockpitViewController {
 }
 
 export class StyleManager {
-
+  /**
+   * @param {Cesium.Viewer} viewer - The CesiumJS viewer instance.
+   * @param {object} [options]
+   */
   constructor(viewer, { mapStackController = null } = {}) {
     this.viewer = viewer;
     this.mapStackController = mapStackController;
@@ -1961,8 +2123,11 @@ export class StyleManager {
     this.transitions = new Map();
     this.startTime = Date.now();
 
+    // True once the user manually changes detection (button/key/slider/voice).
+    // Gates per-style detection defaults so they never stomp an explicit choice.
     this._detectionUserOverridden = false;
 
+    // Bloom/sharpen state
     this.bloomEnabled = false;
     this.sharpenEnabled = false;
     this._bloomStage = null;
@@ -2008,7 +2173,8 @@ export class StyleManager {
     this._cctvState = null;
     this._cctvSummaryTypingTimer = null;
     this._lastCctvSummaryText = '';
-
+    // Auto-expand guard: last active camera id seen while the layer was
+    // enabled; routine state notifications with the same id never re-expand.
     this._lastSeenCctvActiveId = null;
     this._cctvChipHideTimer = null;
     this._cctvChipWasBusy = false;
@@ -2047,6 +2213,7 @@ export class StyleManager {
     this._disposed = false;
     this._draggableResizeObserver = null;
 
+    // DOM refs
     this._styleIndicator = document.getElementById('active-style-name');
     this._sliderPanel = document.getElementById('param-slider-panel');
     this._sliderContainer = document.getElementById('param-sliders');
@@ -2079,7 +2246,7 @@ export class StyleManager {
     let storedDetectionAllocation = 'ELASTIC';
     try {
       storedDetectionAllocation = localStorage.getItem(DETECTION_ALLOCATION_STORAGE_KEY) || 'ELASTIC';
-    } catch {                                                           }
+    } catch { /* storage can be unavailable in privacy/test contexts */ }
     this._detectionAllocationPreference = normalizeAllocationStrategy(storedDetectionAllocation);
     this._celestialBtn = document.getElementById('celestial-toggle');
     this._scopeBtn = document.getElementById('scope-toggle');
@@ -2212,24 +2379,30 @@ export class StyleManager {
     this._activeLocationId = null;
     this._expandedCityId = null;
     this._activePoiIndex = null;
-    this._currentTarget = null;
-    this._currentPoi = null;
-
+    this._currentTarget = null; // Cesium.Cartesian3 of current POI target
+    this._currentPoi = null;    // Current POI data object
+    // Formatted address of the last free-text geocode search. Preset pills set
+    // _activeLocationId instead; a search has no preset record, so this is the
+    // only thing the mini-status can report for it.
     this._searchedLocationLabel = null;
     this._trafficSyncFeedbackState = createTrafficSyncFeedbackState();
     this._trafficTransitionTimer = null;
     this._lastTrafficChipUpdateAt = 0;
 
+    // Orbit controller
     this.orbitController = new OrbitController(viewer);
     this._orbitIndicator = null;
 
+    // Intel HUD
     this.hud = new IntelHUD(viewer);
     this._cockpitVisionMode = 'optical';
     this._cockpitVisionRestore = null;
     this._cockpitPanelRestore = null;
-
+    // True only while the open Data Layers panel is the reason Cockpit's
+    // Contact panel is collapsed. A user-collapsed Contact panel must remain
+    // collapsed when Data Layers closes.
     this._cockpitContextCollapsedForDataPanel = false;
-
+    /** Pre-Contacts detection state, restored on deactivation (see _syncContactsDetection). */
     this._contactsDetectionRestore = null;
     this.cockpitView = new CockpitViewController(viewer, {
       onVisionChange: (mode, active, options) => this._setCockpitVision(mode, active, options),
@@ -2245,7 +2418,9 @@ export class StyleManager {
         militaryEnabled: !!this._dataManager?.isEnabled('military'),
       }),
       onEntered: () => {
-
+        // A new Cockpit session owns both side rails. Clear standard map-view
+        // panels once on entry; NEXT/PREVIOUS never reaches this callback, so
+        // panels the operator opens while already inside remain untouched.
         this._cockpitPanelRestore = new Map();
         this._cockpitContextCollapsedForDataPanel = false;
         for (const panelId of COCKPIT_ENTRY_COLLAPSE_PANEL_IDS) {
@@ -2283,6 +2458,8 @@ export class StyleManager {
       },
     });
 
+    // Full-globe sun/moon ring. It is a crisp screen-space overlay above the
+    // Cesium canvas but below the HUD/detection/readout z ladder.
     this.celestialRing = new CelestialRing(viewer, {
       enabled: false,
       onAutoDisable: () => this.setCelestialRingEnabled(false, {
@@ -2291,6 +2468,7 @@ export class StyleManager {
       }),
     });
 
+    // Share Link Manager
     this.shareLinkManager = new ShareLinkManager(viewer, {
       onRestore: async (state) => {
         const {
@@ -2315,7 +2493,7 @@ export class StyleManager {
           panelState,
           styleParams,
         } = state || {};
-
+        // Ignore the retired 'ai-edit' style from older share links.
         if (style && style !== 'normal' && style !== 'ai-edit') {
           this.setStyle(style, { applyPreset: true, revealParameters: false, restore: true });
         }
@@ -2374,7 +2552,8 @@ export class StyleManager {
           if (this._scopeFeatherValue) this._scopeFeatherValue.textContent = `${pct}%`;
           setScopeMaskFeather(pct / 100);
         }
-
+        // null restores the altitude-adaptive ramp; a number pins the terminus
+        // (clamped to the supported 94..100 band, same as the `sce` hash key).
         if (scopeTerminusPct === null) setScopeTerminusOverride(null);
         else if (typeof scopeTerminusPct === 'number') {
           const pinned = clampScopeTerminusPct(scopeTerminusPct);
@@ -2399,7 +2578,9 @@ export class StyleManager {
         Object.keys(shader.uniforms).map((uniformName) => [uniformName, stage.uniforms[uniformName]]),
       );
     });
-
+    // Parse before panel chrome initializes so every valid share URL starts
+    // from deterministic markup defaults instead of recipient-local panel
+    // preferences. Encoded panel fields are applied after all panels exist.
     this._initialShareState = this.shareLinkManager.parseInitialHash();
 
     this._detectionBtn = document.getElementById('detection-toggle');
@@ -2409,12 +2590,22 @@ export class StyleManager {
       document.getElementById('models3d-mode-proximity'),
       document.getElementById('models3d-mode-all'),
     ];
-
+    // DISPLAY-rail 3D-aircraft toggle (flights layer param). DEFAULT-ON in
+    // PROXIMITY (owner directive 2026-08-22) — mirrors the `models3d` default in
+    // layerState.js and `_models3dEnabled` in both flight layers, and the `active`
+    // class the button carries in index.html. A fresh boot skips layer-state
+    // restoration, so these initializers are the only thing keeping the lit
+    // button and the armed layer in agreement.
     this._models3dEnabled = true;
-    this._models3dMode = 'proximity';
+    this._models3dMode = 'proximity'; // 'proximity' (nearest in view) | 'all' (every in-view plane)
 
+    // The shared world-overlay host must own its one postRender lane before
+    // detection and tracked-readout initialize. It stays transparent until a
+    // production source explicitly registers entries.
     initWorldOverlay(viewer);
 
+    // Initialize detection overlay BEFORE style stages so the composite
+    // stage is first in the post-process pipeline
     initDetection(viewer, [trafficLayer, flightsLayer, militaryFlightsLayer, satellitesLayer, cctvLayer, bikeshareLayer, aisLiveVesselsLayer], (modeLabel) => {
       this._updateDetectionButton(modeLabel);
     });
@@ -2446,13 +2637,15 @@ export class StyleManager {
     this._updateStyleMiniStatus();
     this._updateLocationMiniStatus();
 
+    // Restore from URL hash if present
     const savedState = this._initialShareState;
     this._initialShareRestorePromise = savedState
       ? new Promise((resolve) => { this._resolveInitialShareRestore = resolve; })
       : Promise.resolve({ status: 'not-requested', share: null, layers: [] });
     if (savedState) {
       this._hasShareState = true;
-
+      // Reserve camera authority now; the delayed mesh-friendly flight may
+      // run only if no newer user, voice, or tracking navigation has won.
       this._initialShareNavigationGeneration = this._beginDeferredNavigation(
         'shared view',
         { cancelPendingSelection: false },
@@ -2495,7 +2688,9 @@ export class StyleManager {
     } else {
       this._syncShareState();
     }
-
+    // A recipient can orbit before or during the delayed share flight. That
+    // gesture keeps ordinary layer state but revokes the passive base camera
+    // and selected-subject Follow so delayed work cannot seize navigation.
     this._initialShareGestureHandler = () => {
       if (
         this._disposed
@@ -2511,6 +2706,7 @@ export class StyleManager {
       passive: true,
     });
 
+    // Keep the parameter panel from overlapping toggle controls.
     this._layoutRightPanels();
     this._syncCctvPanelViewport();
     this._windowResizeHandler = () => {
@@ -2519,7 +2715,10 @@ export class StyleManager {
       this._scheduleLeftPanelLayout({ reconsiderAutoCollapse: true });
     };
     window.addEventListener('resize', this._windowResizeHandler);
-
+    // The loading-chip ticker is stopped while the tab is hidden (it can do no
+    // useful work off-screen and must not hold a 60ms timer there). Resample on
+    // return so the time-driven reducer catches up on real elapsed time — and
+    // re-arms its own ticker if the batch is still running.
     this._loadingVisibilityHandler = () => {
       if (!document.hidden) this._updateGlobalLoadingFeedback();
     };
@@ -2545,7 +2744,8 @@ export class StyleManager {
     this._navigationOwnerChangedRemover = viewer.trackedEntityChanged.addEventListener((entity) => {
       if (entity && !this._disposed) this._stampNavigation({ cancelPendingSelection: false });
     });
-
+    // Vessel/installation focus flies without ever assigning a tracked entity,
+    // so it cannot reach the listener above. It announces instead.
     this._removeNavigationAuthorityListener = registerNavigationAuthorityListener(
       window,
       (event) => {
@@ -2557,9 +2757,13 @@ export class StyleManager {
     );
   }
 
+  /** Advance camera authority and settle any older search UI immediately. */
   _stampNavigation({ cancelPendingSelection = true, clearSearchedLocation = true } = {}) {
     this._navigationGeneration += 1;
-
+    // A newer destination owns the camera, so the last free-text search is no
+    // longer where we are. DEFERRED navigation opts out here and clears at the
+    // reassert seam instead: a geocode that never resolves moves no camera, and
+    // a lookup that fails must not blank a readout that is still true.
     if (clearSearchedLocation) this.clearSearchedLocation();
     if (cancelPendingSelection) {
       if (this._hasShareState && this._resolveInitialShareRestore && !this._layerStateCoordinator) {
@@ -2570,10 +2774,11 @@ export class StyleManager {
           'superseded-by-explicit-navigation',
           { clearSelection: true },
         ) === true;
-      try { flightsLayer.cancelPendingTrackingRestore?.(); } catch {                   }
-      try { militaryFlightsLayer.cancelPendingTrackingRestore?.(); } catch {                   }
-      try { satellitesLayer.cancelPendingTrackingRestore?.(); } catch {                   }
-
+      try { flightsLayer.cancelPendingTrackingRestore?.(); } catch { /* best effort */ }
+      try { militaryFlightsLayer.cancelPendingTrackingRestore?.(); } catch { /* best effort */ }
+      try { satellitesLayer.cancelPendingTrackingRestore?.(); } catch { /* best effort */ }
+      // A deliberate destination supersedes share-selected entities that have
+      // not arrived yet. Active owners publish their clear when released.
       if (!passivelyClearedShareSelection && !flightsLayer.getTrackedInfo?.()) {
         this._dataManager?.setLayerParams('flights', {
           selectedFlightsTrackingId: null,
@@ -2596,6 +2801,7 @@ export class StyleManager {
     return this._navigationGeneration;
   }
 
+  /** Settle only the search generation that still owns the shared input UI. */
   _settleLocationSearchUi(generation) {
     if (this._activeLocationSearchGeneration !== generation) return;
     this._activeLocationSearchGeneration = null;
@@ -2604,6 +2810,7 @@ export class StyleManager {
     this._locationSearch?.blur();
   }
 
+  /** Release every follow owner while preserving Contact and vessel selection. */
   _releaseFollowCamera({
     preserveVesselSelection = true,
     preserveCameraFlight = false,
@@ -2618,24 +2825,25 @@ export class StyleManager {
         }),
       );
     } catch {
-      try { flightsLayer.stopTracking?.({ origin: trackingOrigin }); } catch {                           }
-      try { militaryFlightsLayer.stopTracking?.({ origin: trackingOrigin }); } catch {                           }
+      try { flightsLayer.stopTracking?.({ origin: trackingOrigin }); } catch { /* best-effort release */ }
+      try { militaryFlightsLayer.stopTracking?.({ origin: trackingOrigin }); } catch { /* best-effort release */ }
       if (!preserveVesselSelection) {
-        try { aisLiveVesselsLayer.clearSelection?.(); } catch {                           }
+        try { aisLiveVesselsLayer.clearSelection?.(); } catch { /* best-effort release */ }
       }
     }
-    try { satellitesLayer.stopTracking?.({ origin: trackingOrigin }); } catch {                           }
-    try { rocketLaunchesLayer.releaseCameraOwnership?.(); } catch {                           }
+    try { satellitesLayer.stopTracking?.({ origin: trackingOrigin }); } catch { /* best-effort release */ }
+    try { rocketLaunchesLayer.releaseCameraOwnership?.(); } catch { /* best-effort release */ }
     this.viewer.trackedEntity = undefined;
     interruptCameraMotion('explicit-navigation');
     this._stopOrbit();
     if (!preserveCameraFlight) this.viewer.camera.cancelFlight();
     try {
       this.viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
-    } catch {                     }
+    } catch { /* teardown race */ }
     return contactSelected;
   }
 
+  /** Run one immediate destination through the shared ownership policy. */
   _runExplicitNavigation(noun, navigate, releaseOptions = undefined) {
     return runExplicitNavigation({
       disposed: this._disposed,
@@ -2648,17 +2856,20 @@ export class StyleManager {
     });
   }
 
+  /** Accept a delayed lookup without releasing its current camera owner. */
   _beginDeferredNavigation(noun = 'location', { cancelPendingSelection = true } = {}) {
     return beginDeferredNavigation({
       disposed: this._disposed,
       cockpitActive: !!this.cockpitView?.active,
       noun,
       showToast: (text) => this._showToast(text),
-
+      // The searched-location readout survives the STAMP; only a flight that
+      // actually starts invalidates it (see the release hook below).
       stamp: () => this._stampNavigation({ cancelPendingSelection, clearSearchedLocation: false }),
     });
   }
 
+  /** Final authority check and release immediately before a delayed flight. */
   _reassertNavigationHandoff(generation) {
     return reassertNavigationHandoff({
       generation,
@@ -2666,7 +2877,9 @@ export class StyleManager {
       cockpitActive: !!this.cockpitView?.active,
       disposed: this._disposed,
       showToast: (text) => this._showToast(text),
-
+      // Reached only once the handoff is granted, immediately before the
+      // deferred flight starts — so a lookup that failed, was superseded, or
+      // was refused by the cockpit leaves the old readout standing.
       release: () => {
         this.clearSearchedLocation();
         return this._releaseFollowCamera();
@@ -2674,34 +2887,47 @@ export class StyleManager {
     });
   }
 
+  /** Public lifecycle seam used by voice location navigation. */
   beginDeferredLocationNavigation() {
     return this._beginDeferredNavigation('location');
   }
 
+  /** Public final-authority seam used by voice geocoding. */
   reassertDeferredLocationNavigation(generation) {
     return this._reassertNavigationHandoff(generation);
   }
 
+  /** Public immediate route used by voice destinations. */
   runImmediateLocationNavigation(navigate) {
     return this.runImmediateNavigation('location', navigate);
   }
 
+  /** Public authority facade used by validated voice camera destinations. */
   runImmediateNavigation(noun, navigate, releaseOptions = undefined) {
     return this._runExplicitNavigation(noun, navigate, releaseOptions);
   }
 
+  /** Supersede deferred work when an owner-specific route handles release. */
   supersedeDeferredNavigation() {
     return this._stampNavigation();
   }
 
+  /** Route a valid vessel/fire request through the shared navigation policy. */
   _runExplicitWorldFocus(detail, fly) {
     return this._runExplicitNavigation(detail?.kind || 'target', fly);
   }
 
+  /** Return the aircraft tracker owned before a multi-step Cockpit transaction. */
   getAircraftTrackingTarget() {
     return aircraftTrackingTarget(this.cockpitView?.readAircraftInfo?.());
   }
 
+  /**
+   * On window resize, keep the draggable panel on-screen — a panel positioned near an edge can fall
+   * outside a now-smaller viewport (audit U2). pp-toggles is right-pinned, so re-pin (horizontal) and
+   * clamp its top. No-op until the panel has been positioned (explicit inline top).
+   * @returns {void}
+   */
   _reclampDraggablePanels() {
     const el = this._ppToggles;
     if (!el || !el.style.top || el.style.top === 'auto') return;
@@ -2711,14 +2937,23 @@ export class StyleManager {
     this._pinPanelToRight(el);
   }
 
+  /**
+   * Creates one CesiumJS PostProcessStage per visual style and registers
+   * it with the scene. Each stage starts with intensity 0 (invisible)
+   * so crossfade transitions can animate it in later.
+   * @returns {void}
+   */
   _initStages() {
     for (const [name, shader] of Object.entries(STYLES)) {
       const uniforms = { intensity: 0.0 };
 
+      // Auto-detect time uniform — animated shaders (CRT scanlines, snow, etc.)
+      // declare `uniform float time` and receive elapsed seconds each frame.
       if (shader.fragmentShader.includes('uniform float time')) {
         uniforms.time = 0.0;
       }
 
+      // Initialize custom uniforms from shader metadata (e.g. gain, pixelation)
       if (shader.uniforms) {
         for (const [uName, uMeta] of Object.entries(shader.uniforms)) {
           uniforms[uName] = uMeta.default;
@@ -2731,23 +2966,53 @@ export class StyleManager {
         uniforms,
       });
 
+      // Zero-intensity stages are DISABLED (perf wave 1). History: the
+      // first attempt at this deleted the product's signature scope — the
+      // circular starfield mask was an EMERGENT artifact of these six
+      // stacked "identity" passes, not an implemented feature. The owner
+      // ruled to reimplement the scope explicitly (src/scopeMask.js, a
+      // featherable zero-per-frame canvas), which frees these passes for
+      // real. If the scope ever looks wrong, look there — not here.
       stage.enabled = false;
       this.viewer.scene.postProcessStages.add(stage);
       this.stages[name] = stage;
     }
-
+    // Frozen after init — cached so the per-frame animation loop doesn't
+    // rebuild Object.entries arrays every frame.
     this._stageEntries = Object.entries(this.stages);
   }
 
+  /**
+   * Single write path for style-stage intensity: keeps `enabled` in
+   * lockstep so zero-intensity stages cost nothing (safe now that the
+   * scope is explicit — see _initStages). The stage enables on the same
+   * frame the first non-zero intensity lands, so crossfades never pop.
+   * @param {Cesium.PostProcessStage} stage - Style post-process stage.
+   * @param {number} value - Intensity in [0, 1].
+   * @returns {void}
+   */
   _setStageIntensity(stage, value) {
     if (!stage) return;
     stage.uniforms.intensity = value;
     stage.enabled = value > 0.001;
-
+    // An animated shader becoming visible needs the style loop (its clock)
+    // running again; the loop self-stops when nothing visible animates.
     if (stage.enabled && stage.uniforms.time !== undefined) this._startAnimationLoop();
     governorRequestRender('style-stage');
   }
 
+  /**
+   * Re-sync every stage's `enabled` flag from its CURRENT intensity.
+   *
+   * The cockpit-vision policy helpers (src/cockpitVisionPolicy.js) are pure
+   * intensity math — they write `uniforms.intensity` directly and know
+   * nothing about the enabled/intensity lockstep _setStageIntensity owns.
+   * Without this sweep a stage the policy raised to 1 would stay DISABLED
+   * and cockpit NVG/FLIR/CRT would render nothing at all. (Inert while the
+   * chain is permanently enabled; load-bearing again once the explicit
+   * scope frees the zero-intensity stages — see _initStages.)
+   * @returns {void}
+   */
   _syncStagesEnabledFromIntensity() {
     if (!this.stages) return;
     for (const stage of Object.values(this.stages)) {
@@ -2755,27 +3020,56 @@ export class StyleManager {
     }
   }
 
+  /**
+   * Contacts-scoped detection (owner playtest 2026-08-18: "when you click on
+   * Contacts, detections should just turn on, and they should stay on in
+   * Cockpit or in third-person tracking inside Contacts").
+   *
+   * The scope is the CONTACTS SESSION, not Cockpit. Cockpit enter/exit and
+   * third-person tracking are moves WITHIN that session and deliberately do not
+   * touch detection — an earlier build hooked this to cockpit enter/exit, which
+   * is exactly what turned detections off when the owner left the cockpit.
+   *
+   * Called from `_syncContextModeButtons`, the single funnel every
+   * `_contextMode` mutation routes through, and gated on the transaction having
+   * SETTLED (`!_contextModeChanging`) so a failed activation can never strand
+   * detection on.
+   * @returns {void}
+   */
   _syncContactsDetection() {
     if (this._contextModeChanging) return;
     const result = applyContactsDetection({
       active: this._contextMode === 'flights',
       restore: this._contactsDetectionRestore,
-
+      // A map style picked DURING the session owns detection on the way out —
+      // its auto-enable preset is younger than the entry snapshot.
       styleOwnsDetection: !this._detectionUserOverridden
         && Boolean(STYLE_PRESET_DEFAULTS[this.activeStyle]?.detection),
-
+      // The snapshot must cover everything activation mutates — the preset
+      // writes DENSITY as well as mode, so a mode-only snapshot returned
+      // OFF @ 25% as OFF @ 75% and the next manual enable came back Dense.
       getState: () => {
         const state = this.getDetectionState();
         return { mode: state.detectionMode, densityPct: state.densityPct };
       },
-
+      // Owner playtest: the force-on lands on the tactical look the military
+      // styles apply — the SAME preset object — not on whatever profile the
+      // operator last happened to leave detection at.
       applyPreset: () => this._applyDetectionPreset(MILITARY_DETECTION_PRESET),
-
+      // The preset applier IS the state replayer: same density-then-mode order,
+      // same slider writes, so a restore round-trips exactly.
       restoreState: (state) => this._applyDetectionPreset(state),
     });
     const hadOwnership = Boolean(this._contactsDetectionRestore);
     this._contactsDetectionRestore = result.restore;
-
+    // Serialization reads that ownership: while Contacts holds it the link
+    // carries the SAVED snapshot, and once released it carries live state. The
+    // share cache therefore goes stale on any ownership transition, whether or
+    // not the detection engine itself moved — and it does not always move.
+    // Exiting while a military style owns detection returns changed:false (the
+    // style's preset already matches), and returning early there left a copied
+    // link claiming the operator's pre-Contacts values while the map showed
+    // Dense @ 75%.
     if (!shareCacheNeedsHeal({
       changed: result.changed,
       hadOwnership,
@@ -2785,6 +3079,7 @@ export class StyleManager {
     this._syncShareState();
   }
 
+  /** Apply a temporary cockpit-only CRT/NVG/FLIR/NOIR post-process override. */
   _setCockpitVision(mode, active, { revealParameters = false } = {}) {
     const next = active ? normalizeCockpitVisionMode(mode) : 'optical';
     if (!this.stages) return;
@@ -2796,7 +3091,7 @@ export class StyleManager {
       }
       this._cockpitVisionRestore = null;
       this._cockpitVisionMode = 'optical';
-      this._syncIrBoost();
+      this._syncIrBoost(); // Cockpit exit: fall back to the map preset's IR state
       this._updateSliderPanel(this.activeStyle, { reveal: false });
       this._revealCockpitStyleParameters({ openDisplay: revealParameters });
       return;
@@ -2816,18 +3111,29 @@ export class StyleManager {
     const target = applyCockpitVisionStageIntensities(this.stages, next, this._cockpitVisionRestore);
     this._syncStagesEnabledFromIntensity();
     this._cockpitVisionMode = next;
-    this._syncIrBoost();
+    this._syncIrBoost(); // Cockpit vision override ('nvg'/'thermal' boost; CRT/NOIR clear)
     this._updateSliderPanel(target || null, { reveal: false });
     this._revealCockpitStyleParameters({ openDisplay: revealParameters });
   }
 
+  /** IR hot-target boost (owner playtest 2026-08-16): under the luminance-
+   *  mapped NVG/FLIR looks the 3D fleets flip to flat white so contacts read
+   *  HOT instead of vanishing mid-gray; restored when the look exits. The
+   *  EFFECTIVE look is Cockpit's vision override while Cockpit is active
+   *  ('nvg'/'thermal', which can differ from the map preset in BOTH
+   *  directions), otherwise the map preset ('surveillance'/'thermal'). */
   _syncIrBoost() {
     const cockpitMode = this.cockpitView?.active ? this._cockpitVisionMode : null;
     const effective = cockpitMode && cockpitMode !== 'optical' ? cockpitMode : this.activeStyle;
     const irBoost = effective === 'surveillance' || effective === 'thermal' || effective === 'nvg';
     this._dataManager?.setLayerParams('flights', { irBoost });
     this._dataManager?.setLayerParams('military', { irBoost });
-
+    // Fog blends distant geometry toward an effectively-BLACK color in this
+    // app (the Cesium globe is hidden), so beyond ~100 km every 3D aircraft
+    // fogs to a black silhouette — lighting and shaders can't reach past it
+    // (owner cockpit-FLIR field rounds, 2026-08-16). IR sensors see through
+    // haze, so the boost styles simply turn fog off; the prior state restores
+    // on exit. Transition-guarded so repeated syncs don't clobber the saved value.
     const scene = this.viewer?.scene;
     if (scene?.fog && irBoost !== this._irBoostActive) {
       this._irBoostActive = irBoost;
@@ -2842,6 +3148,7 @@ export class StyleManager {
     }
   }
 
+  /** Keep Cockpit's inherited label and restore target aligned with the active map preset. */
   _syncCockpitInheritedStyle() {
     if (!this.cockpitView?.active || !this.stages) return;
     this._cockpitVisionRestore = Object.fromEntries(
@@ -2851,6 +3158,7 @@ export class StyleManager {
     this.cockpitView.setVisionMode(this.cockpitView.visionMode);
   }
 
+  /** Reveal shared style parameters, optionally opening Cockpit Display first. */
   _revealCockpitStyleParameters({ openDisplay = false } = {}) {
     if (!this.cockpitView?.active || !this._sliderPanel?.classList.contains('active')) return;
     if (openDisplay && this._cockpitDisplayToggleBtn?.getAttribute('aria-expanded') !== 'true') {
@@ -2865,8 +3173,13 @@ export class StyleManager {
     }));
   }
 
+  /**
+   * Configures Cesium's built-in bloom stage and adds a custom unsharp-mask
+   * sharpen stage to the post-process pipeline. Both start disabled.
+   * @returns {void}
+   */
   _initBloomSharpen() {
-
+    // Bloom — use Cesium's built-in bloom
     this._bloomStage = this.viewer.scene.postProcessStages.bloom;
     this._bloomStage.enabled = false;
     this._bloomStage.uniforms.glowOnly = false;
@@ -2876,6 +3189,7 @@ export class StyleManager {
     this._bloomStage.uniforms.sigma = 0.35;
     this._bloomStage.uniforms.stepSize = 1.0;
 
+    // Sharpen — custom unsharp mask PostProcessStage
     this._sharpenStage = new Cesium.PostProcessStage({
       name: 'godsEyeView_sharpen',
       fragmentShader: SHARPEN_SHADER,
@@ -2890,16 +3204,32 @@ export class StyleManager {
     }
   }
 
+  /**
+   * Reads the current bloom intensity percentage from the UI slider.
+   * @returns {number} Clamped bloom intensity (0-200).
+   */
   _getBloomIntensity() {
     return clampBloomIntensity(parseInt(this._bloomSlider?.value || `${BLOOM_INTENSITY_DEFAULT}`, 10));
   }
 
+  /**
+   * Enables or disables the Cesium bloom stage based on both the user toggle
+   * and whether the computed strength exceeds the perceptual threshold (0.06).
+   * @returns {void}
+   */
   _syncBloomStageEnabled() {
     if (!this._bloomStage) return;
     const strength = bloomStrengthFromIntensity(this._getBloomIntensity());
     this._bloomStage.enabled = this.bloomEnabled && strength > 0.06;
   }
 
+  /**
+   * Sets the bloom intensity, updates the slider UI, and applies the value.
+   * @param {number} intensity - Raw intensity percentage.
+   * @param {object} [options]
+   * @param {boolean} [options.syncShare=true] - Whether to push state to the share link.
+   * @returns {void}
+   */
   _setBloomIntensity(intensity, { syncShare = true } = {}) {
     governorRequestRender('bloom');
     const clamped = clampBloomIntensity(intensity);
@@ -2909,14 +3239,24 @@ export class StyleManager {
     if (syncShare) this._syncShareState();
   }
 
+  /**
+   * Maps a bloom intensity percentage to Cesium bloom stage uniforms.
+   * Uses smoothstep easing (Hermite interpolation: 3t^2 - 2t^3) to
+   * produce a perceptually linear glow ramp from zero to full strength.
+   * @param {number} intensity - Bloom intensity percentage (0-200).
+   * @returns {void}
+   */
   _applyBloomIntensity(intensity) {
     if (!this._bloomStage) return;
     const rawStrength = bloomStrengthFromIntensity(intensity);
-
+    // Dead-zone: strengths below 0.06 are imperceptible, clamp to zero.
     const strength = rawStrength <= 0.06 ? 0.0 : ((rawStrength - 0.06) / 0.94);
-
+    // Smoothstep easing for perceptually linear bloom ramp
     const eased = strength * strength * (3.0 - 2.0 * strength);
 
+    // Mapping tuned for intuitive UX:
+    // 0 => effectively no glow, 200 => strong glow.
+    // Keep threshold strict at low values so only very bright highlights bloom.
     this._bloomStage.uniforms.contrast = 255.0 - (eased * 168.0);
     this._bloomStage.uniforms.brightness = -0.5 + (eased * 0.36);
     this._bloomStage.uniforms.sigma = 0.28 + (eased * 6.3);
@@ -2925,6 +3265,11 @@ export class StyleManager {
     this._syncBloomStageEnabled();
   }
 
+  /**
+   * Toggles bloom on/off, syncs button state, and reveals/hides the intensity slider row.
+   * @param {boolean} enabled - Whether bloom should be active.
+   * @returns {void}
+   */
   _setBloomEnabled(enabled) {
     governorRequestRender('bloom');
     this.bloomEnabled = !!enabled;
@@ -2938,12 +3283,23 @@ export class StyleManager {
     this._layoutRightPanels();
   }
 
+  /**
+   * Maps a normalized sharpen value (0-1) to the unsharp-mask `amount` uniform.
+   * Range: 0.1 (subtle) to 2.1 (aggressive edge enhancement).
+   * @param {number} val - Normalized sharpen intensity (0.0 to 1.0).
+   * @returns {void}
+   */
   _applySharpenIntensity(val) {
     governorRequestRender('sharpen');
     if (!this._sharpenStage || !this._sharpenStage.uniforms) return;
     this._sharpenStage.uniforms.amount = 0.1 + val * 2.0;
   }
 
+  /**
+   * Toggles sharpening on/off, syncs button state, and reveals/hides the intensity slider row.
+   * @param {boolean} enabled - Whether sharpening should be active.
+   * @returns {void}
+   */
   _setSharpenEnabled(enabled) {
     governorRequestRender('sharpen');
     this.sharpenEnabled = !!enabled;
@@ -2959,14 +3315,25 @@ export class StyleManager {
     this._layoutRightPanels();
   }
 
+  /**
+   * Wires up all primary UI event listeners: style buttons, keyboard shortcuts
+   * (1-8 style keys, H/O/V/F/D/C hotkeys, Escape), AI prompt input with
+   * debounce, bloom/sharpen/HUD toggles, detection density slider, and
+   * clean-view toggle.
+   * @returns {void}
+   */
   _initUI() {
-
+    // Style buttons
     document.querySelectorAll('.style-btn').forEach(btn => {
       btn.addEventListener('click', () => this.setStyle(btn.dataset.style));
     });
 
+    // Keyboard shortcuts: 1-7, H, Escape
     this._globalKeydownHandler = (e) => {
-
+      // Ignore when interacting with a form control (except Escape). Global
+      // hotkeys ('1'-'7', 'h', 'o', 'v', 'd', 'c', 'f') otherwise fire while a
+      // <select> dropdown (e.g. HUD layout) is focused and its native
+      // type-ahead is in use, or while typing in a text field (M9).
       const isFormControl = e.target?.matches?.('select, input, textarea')
         || e.target === this._locationSearch;
       if (isFormControl && e.key !== 'Escape') return;
@@ -3007,21 +3374,26 @@ export class StyleManager {
     };
     document.addEventListener('keydown', this._globalKeydownHandler);
 
+    // Bloom toggle
     this._bloomBtn.addEventListener('click', () => {
       this.shareLinkManager?.claimRestoreLane?.('visual');
       this._setBloomEnabled(!this.bloomEnabled);
     });
 
+    // Bloom intensity slider
     this._bloomSlider.addEventListener('input', () => {
       this.shareLinkManager?.claimRestoreLane?.('visual');
       this._setBloomIntensity(parseInt(this._bloomSlider.value, 10));
     });
 
+    // Sharpen toggle
     this._sharpenBtn.addEventListener('click', () => {
       this.shareLinkManager?.claimRestoreLane?.('visual');
       this._setSharpenEnabled(!this.sharpenEnabled);
     });
 
+    // Scope mask — the explicit circular viewport treatment (owner ask:
+    // standalone toggle + featherable edge; see src/scopeMask.js).
     this._scopeBtn?.addEventListener('click', () => {
       this.shareLinkManager?.claimRestoreLane?.('visual');
       const next = !isScopeMaskEnabled();
@@ -3106,11 +3478,21 @@ export class StyleManager {
     }
   }
 
+  /**
+   * Renders the owner-approved map stack chip row from the matching controller
+   * entries. Cesium ion/Bing chips remain keyboard-focusable but unavailable,
+   * with an accessible explanation, until a CESIUM_ION_TOKEN is configured.
+   * @returns {void}
+   */
   _initMapStackControl() {
     if (!this._mapStackChips || !this.mapStackController) return;
 
     if (!this._mapStackChangeHandler) {
-
+      // Provider-driven transitions (notably Esri tile-error fallback) do not
+      // pass through `_setMapStack()`. Follow the controller's existing public
+      // event so the lit tile, the status line, AND the durable share state all
+      // describe the rendered source — without the share sync, a silent
+      // fallback leaves copyLink() encoding a stack that is no longer shown.
       this._mapStackChangeHandler = (event) => {
         this._renderMapStackState(event.detail);
         this._syncShareState();
@@ -3126,6 +3508,13 @@ export class StyleManager {
     this._renderMapStackState(this.mapStackController.getState());
   }
 
+  /**
+   * Switches the active map/globe source stack.
+   * @param {string} stackId - Map stack id.
+   * @param {object} [options]
+   * @param {boolean} [options.syncShare=true] - Whether to update the share link.
+   * @returns {Promise<void>}
+   */
   async _setMapStack(stackId, { syncShare = true } = {}) {
     if (!this.mapStackController) return;
     if (syncShare) this.shareLinkManager?.claimRestoreLane?.('map');
@@ -3140,6 +3529,13 @@ export class StyleManager {
     if (syncShare) this._syncShareState();
   }
 
+  /**
+   * Syncs the map stack chip row and status chip with controller state. The
+   * lit chip always follows `state.activeId`, never the click — a rejected or
+   * superseded switch therefore leaves the genuinely active stack lit.
+   * @param {object} state - Map stack controller state.
+   * @returns {void}
+   */
   _renderMapStackState(state) {
     if (!state) return;
     syncMapStackChips(this._mapStackChips, state.activeId);
@@ -3153,6 +3549,11 @@ export class StyleManager {
     }
   }
 
+  /**
+   * Reads and canonicalizes the five-stop density control. The engine derives
+   * Sparse/Balanced/Dense from the same stop.
+   * @returns {void}
+   */
   _applyDetectionDensityFromUi() {
     if (!this._detectionDensitySlider) return;
     const pct = canonicalizeDensity(this._detectionDensitySlider.value);
@@ -3162,6 +3563,7 @@ export class StyleManager {
     this._updateDetectionButton(getDetectionMode());
   }
 
+  /** Apply responsive keyhole fade controls from normalized UI percentages. */
   _applyDetectionFadeFromUi() {
     const fadePct = Math.max(0, Math.min(40, Math.round(Number(this._detectionFadeSlider?.value) || 0)));
     const outsideOpacityValue = this._detectionOpacitySlider?.value;
@@ -3192,7 +3594,7 @@ export class StyleManager {
       button.setAttribute('aria-checked', String(active));
     }
     if (persist) {
-      try { localStorage.setItem(DETECTION_ALLOCATION_STORAGE_KEY, normalized); } catch {                   }
+      try { localStorage.setItem(DETECTION_ALLOCATION_STORAGE_KEY, normalized); } catch { /* best effort */ }
     }
     if (syncShare) this._syncShareState();
     return true;
@@ -3212,6 +3614,11 @@ export class StyleManager {
     this._updateDetectionButton(getDetectionMode());
   }
 
+  /**
+   * Activates a detection overlay mode by label (e.g. 'OFF', 'SPARSE', 'PANOPTIC').
+   * @param {string} modeLabel - Detection mode label to set.
+   * @returns {void}
+   */
   _setDetectionMode(modeLabel) {
     if (!modeLabel) return;
     setDetectionModeByLabel(modeLabel);
@@ -3219,6 +3626,12 @@ export class StyleManager {
     this._syncShareState();
   }
 
+  /**
+   * Switches the HUD layout variant (e.g. 'tactical', 'minimal') and syncs
+   * the layout dropdown if present.
+   * @param {string} variantName - HUD variant identifier.
+   * @returns {void}
+   */
   _setHudVariant(variantName) {
     if (!variantName) return;
     this.hud.setVariant(variantName);
@@ -3229,6 +3642,13 @@ export class StyleManager {
     this._scheduleAdaptivePanelLayout({ settle: true });
   }
 
+  /**
+   * Keeps both responsive panel lanes and Cockpit's utility strip on the same
+   * measured layout commit. HUD visibility transitions can outlive the first
+   * animation frame, so variant changes receive one bounded settling pass.
+   * @param {{settle?: boolean}} [options] Whether to remeasure after transitions.
+   * @returns {void}
+   */
   _scheduleAdaptivePanelLayout({ settle = false } = {}) {
     this._scheduleLeftPanelLayout({ reconsiderAutoCollapse: true });
     this._scheduleRightPanelLayout({ reconsiderAutoCollapse: true });
@@ -3243,6 +3663,13 @@ export class StyleManager {
     }, COCKPIT_LAYOUT_SETTLE_MS);
   }
 
+  /**
+   * Applies preset defaults (bloom, sharpen, shader uniforms, HUD variant)
+   * when a military-class style (CRT, NVG, FLIR) is selected. Does nothing
+   * for styles without entries in STYLE_PRESET_DEFAULTS.
+   * @param {string} styleName - The style whose defaults to apply.
+   * @returns {void}
+   */
   _applyStylePresetDefaults(styleName) {
     const preset = STYLE_PRESET_DEFAULTS[styleName];
     if (!preset) return;
@@ -3286,11 +3713,25 @@ export class StyleManager {
       this._updateHudButtonState();
     }
 
+    // A style may set a detection default (e.g. military styles -> Dense for
+    // the "epic" default view), but ONLY if the user hasn't manually changed
+    // detection this session. Detection is user-controlled and persists across
+    // style switches, so an explicit Sparse/Off choice is never stomped.
     if (preset.detection && !this._detectionUserOverridden) {
       this._applyDetectionPreset(preset.detection);
     }
   }
 
+  /**
+   * Apply a detection preset's density and mode through the real UI path.
+   *
+   * Deliberately does NOT consult `_detectionUserOverridden` — the CALLER owns
+   * that decision. The style path checks it (an explicit Sparse/Off must
+   * survive a style switch); Cockpit entry does not (owner: detection is on in
+   * the cockpit "regardless").
+   * @param {{mode?: string, densityPct?: number}} det Preset detection config.
+   * @returns {void}
+   */
   _applyDetectionPreset(det) {
     if (!det) return;
     if (typeof det.densityPct === 'number' && this._detectionDensitySlider) {
@@ -3302,6 +3743,12 @@ export class StyleManager {
     if (det.mode) this._setDetectionMode(String(det.mode).toUpperCase());
   }
 
+  /**
+   * Applies the global post-processing baseline (GLOBAL_POST_DEFAULTS) at
+   * startup before any share-link restore runs. Sets bloom, sharpen, HUD,
+   * and detection to their factory defaults.
+   * @returns {void}
+   */
   _applyGlobalPostDefaults() {
     const defaults = GLOBAL_POST_DEFAULTS;
     if (typeof defaults.bloom?.intensity === 'number' && this._bloomSlider) {
@@ -3354,6 +3801,24 @@ export class StyleManager {
     }
   }
 
+  /**
+   * Pushes the current visual state (bloom, sharpen, HUD, detection) to
+   * the ShareLinkManager so the URL hash stays in sync.
+   * @returns {void}
+   */
+  /**
+   * Detection as a DURABLE preference, for serialization into a share link.
+   *
+   * While Contacts is active it OWNS detection and forces Dense @ 75%. That is
+   * a session-scoped override, not something the operator chose: it is undone
+   * verbatim on deactivation. Serializing the forced values shipped a link that
+   * pinned Dense @ 75% on the recipient — as a durable preference, with no
+   * Contacts mode present to explain or undo it — even though the author's own
+   * setting was (say) OFF @ 50%. Publish what deactivation would restore.
+   *
+   * `_contactsDetectionRestore` is exactly that snapshot and is null whenever
+   * Contacts does not own detection, so the live values are used normally.
+   */
   _shareableDetectionState() {
     return shareableDetectionState({
       owned: this._contactsDetectionRestore,
@@ -3378,7 +3843,7 @@ export class StyleManager {
       celestialRingEnabled: this.celestialRingEnabled,
       scopeEnabled: isScopeMaskEnabled(),
       scopeFeatherPct: Math.round(getScopeMaskFeather() * 100),
-
+      // null when adaptive — the share layer omits `sce` entirely in that case.
       scopeTerminusPct: getScopeTerminusOverride() == null
         ? null
         : Math.round(getScopeTerminusOverride() * 100),
@@ -3386,6 +3851,12 @@ export class StyleManager {
     });
   }
 
+  /**
+   * Updates the traffic sync status chip with loading phase label and progress.
+   * Auto-hides after 1.5s when loading completes; stays visible while busy.
+   * @param {boolean} [forceShow=false] - Force the chip visible regardless of busy state.
+   * @returns {void}
+   */
   _updateTrafficSyncChip(forceShow = false, now = performance.now()) {
     if (!this._trafficSyncChip || !this._trafficSyncLabel || !this._trafficSyncProgress) return;
     const layers = this._dataManager?.getAll?.();
@@ -3396,15 +3867,28 @@ export class StyleManager {
       now,
     );
     const presentation = this._trafficSyncFeedbackState;
-
+    // setSplitFlapText carries the same unchanged-text guard internally, and
+    // the flap keeps textContent equal to the settled label throughout, so
+    // this stays a no-op on the repeat ticks exactly as it did before.
     if (presentation.label) setSplitFlapText(this._trafficSyncLabel, presentation.label);
-
+    // Written on every change INCLUDING the empty settled value — the reducer
+    // clears the progress number once the sync lands, and a truthiness guard
+    // here would strand the last "..." beside the settled label.
     if (this._trafficSyncProgress.textContent !== presentation.progressText) {
       this._trafficSyncProgress.textContent = presentation.progressText;
     }
     this._trafficSyncChip.classList.toggle('visible', presentation.visible);
   }
 
+  /**
+   * Updates the CCTV loading chip (same pattern as the traffic sync chip)
+   * with staggered initial-load progress, e.g. "LOADING FRAMES 12/36".
+   * Shows a brief "camera grid ready" confirmation, then hides.
+   * @param {{active: boolean, loaded: number, total: number}|null|undefined} loading
+   *   Loading progress from the CCTV layer UI state.
+   * @param {boolean} enabled - Whether the CCTV layer is currently enabled.
+   * @returns {void}
+   */
   _updateCctvSyncChip(loading, enabled) {
     if (!this._cctvSyncChip || !this._cctvSyncLabel || !this._cctvSyncProgress) return;
     const total = Number(loading?.total) || 0;
@@ -3416,14 +3900,15 @@ export class StyleManager {
       this._cctvChipHideTimer = null;
       this._cctvChipWasBusy = true;
       setSplitFlapText(this._cctvSyncLabel, 'loading frames');
-
+      // The counter is left plain on purpose: it ticks every few frames
+      // during a grid load, and flapping it would read as a slot machine.
       this._cctvSyncProgress.textContent = `${loaded}/${total}`;
       this._cctvSyncChip.classList.add('visible');
       return;
     }
 
     if (this._cctvChipWasBusy && enabled && total > 0) {
-
+      // Load just completed — flash the final count, then auto-hide.
       this._cctvChipWasBusy = false;
       setSplitFlapText(this._cctvSyncLabel, 'camera grid ready');
       this._cctvSyncProgress.textContent = `${total}/${total}`;
@@ -3442,6 +3927,11 @@ export class StyleManager {
     }
   }
 
+  /**
+   * Initializes panel collapse buttons and restores persisted collapsed state.
+   * Also sets up hover-expand behavior for the style presets and location bar panels.
+   * @returns {void}
+   */
   _initPanelChrome() {
     const targets = new Set();
     document.querySelectorAll('.panel-collapse-btn[data-collapse-target]').forEach((btn) => {
@@ -3460,7 +3950,8 @@ export class StyleManager {
         allowStored: !this._initialShareState,
       });
     }
-
+    // The command dock always starts compact; either wing reveals on hover,
+    // focus, or click and collapses again after the interaction moves away.
     this.setPanelCollapsed('control-panel', true, { syncShare: false, persist: false });
     this.setPanelCollapsed('location-bar', true, { syncShare: false, persist: false });
     this._initAutoHoverPanel('control-panel', { openDelayMs: 140, closeDelayMs: 420 });
@@ -3470,6 +3961,11 @@ export class StyleManager {
     this._maybeNotifyLayoutReset();
   }
 
+  /**
+   * Allows either command-dock tray to remain open until explicitly unpinned.
+   * Both trays may be pinned; transient and error trays stack above them.
+   * @returns {void}
+   */
   _initCommandDockPins() {
     document.querySelectorAll('.dock-pin-btn[data-pin-target]').forEach((button) => {
       button.addEventListener('click', (event) => {
@@ -3523,6 +4019,11 @@ export class StyleManager {
     return shouldPin;
   }
 
+  /**
+   * Tracks the live pinned-tray height so a hovered sibling can stack above it
+   * without hardcoded content dimensions.
+   * @returns {void}
+   */
   _initCommandDockTrayMetrics() {
     const dock = document.getElementById('command-dock');
     if (!dock) return;
@@ -3536,6 +4037,11 @@ export class StyleManager {
     this._updateCommandDockTrayStack();
   }
 
+  /**
+   * Writes each pinned tray height and their combined stack height as CSS
+   * variables. The most recently pinned tray forms the upper level.
+   * @returns {void}
+   */
   _updateCommandDockTrayStack() {
     const dock = document.getElementById('command-dock');
     if (!dock) return;
@@ -3562,6 +4068,11 @@ export class StyleManager {
     dock.classList.toggle('dock-has-two-pinned-trays', pinnedCount > 1);
   }
 
+  /**
+   * One-time toast when stored v6 panel positions are superseded by the v7
+   * layout defaults (positions reset; collapsed states are preserved).
+   * @returns {void}
+   */
   _maybeNotifyLayoutReset() {
     try {
       const marker = `godsEyeView.${PANEL_POSITION_STORAGE_VERSION}.layoutResetNotified`;
@@ -3573,10 +4084,21 @@ export class StyleManager {
         this._showToast('Panel layout updated — positions reset to new defaults');
       }
     } catch {
-
+      // storage unavailable
     }
   }
 
+  /**
+   * Configures intentional hover-expand / leave-collapse behavior on a panel.
+   * Uses separate open/close timers to prevent accidental flicker from fast
+   * mouse passes. Wheel events cancel pending opens to avoid surprise expansion
+   * during scroll-through.
+   * @param {string} panelId - DOM id of the panel element.
+   * @param {object} [options]
+   * @param {number} [options.openDelayMs=850] - Hover dwell time before auto-expanding.
+   * @param {number} [options.closeDelayMs=1000] - Delay after pointer leaves before collapsing.
+   * @returns {void}
+   */
   _initAutoHoverPanel(panelId, { openDelayMs = 850, closeDelayMs = 1000 } = {}) {
     const panelEl = document.getElementById(panelId);
     if (!panelEl) return;
@@ -3609,6 +4131,17 @@ export class StyleManager {
       }, openDelayMs);
     };
 
+    // Focus inside the tray defers the unpinned auto-dismiss, but only for the
+    // KEYBOARD: the disclosure hands focus to a Map Source tile on Enter/Space,
+    // and closing the tray out from under that focus would strand the caret.
+    // Plain `document.activeElement` is the wrong test — Chromium focuses a
+    // <button> on mouse press, so once Map Source moved into this tray a tile
+    // CLICK left focus parked inside and the popover never dismissed on
+    // mouse-away (owner field report; Location, whose input is genuinely
+    // keyboard-focused when clicked, still dismissed). `:focus-visible` is the
+    // platform's own pointer-vs-keyboard focus signal, so a typed-into field
+    // still holds the tray open while a clicked tile does not. A browser
+    // without `:focus-visible` keeps the conservative hold.
     const keyboardFocusInside = () => {
       const active = document.activeElement;
       if (!active || !panelEl.contains(active)) return false;
@@ -3684,12 +4217,17 @@ export class StyleManager {
 
     disclosure?.addEventListener('click', (event) => {
       event.stopPropagation();
-
+      // Keep native button activation semantics: Enter activates on keydown,
+      // Space on keyup, and pointer clicks report a non-zero detail. Scheduling
+      // focus from the synthesized click avoids a key latch that can outlive the
+      // disclosure after a long Enter hold moves focus into the tray.
       toggleDisclosure({ focusSource: event.detail === 0 });
     });
     disclosure?.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter' && event.key !== ' ') return;
-
+      // The application-level Space shortcut must not steal activation from a
+      // focused disclosure. One non-repeating keydown is enough; no keyup latch
+      // is retained after focus moves into the tray.
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat) return;
@@ -3711,6 +4249,11 @@ export class StyleManager {
     });
   }
 
+  /**
+   * Sets up drag-to-reposition for legacy floating controls. The right rail
+   * and left accordion remain fixed so their HUD alignment is deterministic.
+   * @returns {void}
+   */
   _initPanelDrag() {
     const dragSpecs = [
       {
@@ -3725,7 +4268,9 @@ export class StyleManager {
       this._restorePanelPosition(spec.id, spec.panel);
       this._makePanelDraggable(spec.id, spec.panel, spec.handle);
     }
-
+    // Keep a positioned panel on-screen when its HEIGHT changes after restore — it expands to its
+    // full row set a frame or two later, so the restore-time clamp used a stale (shorter) height and
+    // the panel could still hang off the bottom (audit U2). Re-clamp on every size change.
     if (this._ppToggles && typeof ResizeObserver !== 'undefined') {
       this._draggableResizeObserver = new ResizeObserver(() => this._reclampDraggablePanels());
       this._draggableResizeObserver.observe(this._ppToggles);
@@ -3762,14 +4307,18 @@ export class StyleManager {
       }, { origin });
       return;
     }
-
+    // A direct selection promotes a Context-owned tracker dependency into
+    // durable visibility before its selected ID is normalized. Context exit
+    // also keeps this adopted layer instead of tearing down the user's track.
     const visibilityAdopted = this._dataManager.adoptLayerVisibility?.(
       layerId,
       true,
       { origin, adoptedFromSelection: true },
     );
     if (visibilityAdopted === false) return;
-
+    // Clear the prior family before publishing the replacement. Otherwise the
+    // coordinator briefly sees two IDs and correctly treats them as an
+    // ambiguous incoming state, which would discard the new durable target.
     for (const [otherLayerId, otherKey] of [
       ['flights', 'selectedFlightsTrackingId'],
       ['military', 'selectedMilitaryTrackingId'],
@@ -3783,6 +4332,12 @@ export class StyleManager {
     }, { origin });
   }
 
+  /**
+   * Connects the layer data manager for traffic sync, CCTV state subscription,
+   * and layer enable/disable operations.
+   * @param {object|null} dataManager - The DataManager instance, or null to detach.
+   * @returns {void}
+   */
   attachDataManager(dataManager) {
     if (this._dataManagerBeforeDestroyUnsubscribe) {
       this._dataManagerBeforeDestroyUnsubscribe();
@@ -3816,7 +4371,10 @@ export class StyleManager {
     if (typeof this._dataManager?.subscribeVisibilityRequests === 'function') {
       this._dataManagerVisibilityRequestUnsubscribe = this._dataManager.subscribeVisibilityRequests((change) => {
         if (shouldCaptureContextSession(change)) {
-
+          // This event is synchronous with intent publication, before an
+          // awaited guard or Clear All can alter the rest of the layer set.
+          // Manager effective visibility already includes both the new entry
+          // intent and Clear's reserved OFF baseline.
           this._captureContextSessionSnapshot({ excludeLayerIds: [change.layerId] });
           if (shouldDeferContextEntryDuringClear({
             change,
@@ -3867,7 +4425,8 @@ export class StyleManager {
         ) {
           const entryMode = change.layerId === 'rocket-launches' ? 'space-missions' : null;
           const deferredClearEntry = this._contextModeDeferredEntryIntent?.intentEpoch === change.intentEpoch;
-
+          // A deferred entry owns the state after Clear settles. Restoring
+          // Clear's transient busy flag here would leave Context stuck.
           const priorChanging = deferredClearEntry ? false : this._contextModeChanging;
           const notificationToken = change.notificationToken || Symbol('direct-context-shell-entry');
           const ownsNotificationToken = !change.notificationToken;
@@ -3959,7 +4518,8 @@ export class StyleManager {
       this._layerStateRestorePromise = this._layerStateCoordinator.start({
         shareLayerState: this._initialShareState?.layerState || null,
         shareCreatedAtMs: this._initialShareState?.sharedAtMs ?? null,
-
+        // Any valid camera/style share isolates recipient-local preferences,
+        // including legacy and malformed-v2 layer payloads.
         allowLocalState: !this._initialShareState,
       });
       if (this._initialShareSelectionSuperseded) {
@@ -3997,7 +4557,7 @@ export class StyleManager {
       }
     }
     if (result.classification === 'followed' || result.classification === 'cancelled') return;
-
+    // A stale terminal result must never replace a newer target's acquisition.
     if (this._shareTrackingAcquiringKey) return;
     const noticeGeneration = ownsAcquiringNotice
       ? this._shareTrackingNoticeGeneration
@@ -4171,7 +4731,8 @@ export class StyleManager {
   } = {}) {
     const snapshot = this._contextSessionSnapshot;
     if (!snapshot || !this._dataManager) return;
-
+    // Clear the stored session before emitting restore notifications so none
+    // of those transitions can be mistaken for a fresh Context entry.
     this._contextSessionSnapshot = null;
     const restoreState = {
       enabledLayerIds: contextRestoreLayerIds(snapshot),
@@ -4183,7 +4744,10 @@ export class StyleManager {
     }
     let restoreError = null;
     const restoreSnapshot = async (restoreSignal = null) => {
-
+      // Contacts owns the dependency intents it starts. Settle that
+      // coordinator before restoring the remaining snapshot, otherwise its
+      // dependency releases can supersede the restore's same-target requests
+      // and make a valid Contacts-to-Missions handoff look like a failure.
       const contactsCoordinatorId = 'military-awareness';
       const settleContactsCoordinator = !restoreState.enabledLayerIds.has(contactsCoordinatorId)
         && this._dataManager.isEffectivelyEnabled(contactsCoordinatorId);
@@ -4216,7 +4780,10 @@ export class StyleManager {
       await restoreSnapshot(signal);
     } catch (error) {
       restoreError = error;
-
+      // A caller abort can arrive after only part of the exact restore has
+      // settled. Finish that same target without the stale caller signal while
+      // this restoreState still records newer explicit intents; replay below
+      // then gives those newer intents final authority.
       if (signal?.aborted && !restoreState.cancelled) {
         try {
           await restoreSnapshot(null);
@@ -4228,9 +4795,13 @@ export class StyleManager {
     } finally {
       if (this._contextRestoreState === restoreState) this._contextRestoreState = null;
     }
-
+    // Clear Selected Layers owns a newer global OFF intent. A restore that was
+    // already awaiting lifecycle work must not replay its captured companion
+    // intent or recreate the discarded session after Clear invalidates it.
     if (restoreState.cancelled) return;
-
+    // A direct Radio command may finish after restore has already copied its
+    // target and queued the opposite state. Replay that newer intent only
+    // after the stale queue drains; the replay origin cannot recurse here.
     const replaySignal = signal?.aborted ? null : signal;
     const replayError = await settleContextIntentReplay({
       restoreState,
@@ -4243,7 +4814,8 @@ export class StyleManager {
     });
     restoreError = mergeContextTransitionErrors(restoreError, replayError);
     if (restoreError && !this._contextSessionSnapshot) {
-
+      // Keep the exact still-pending target so a later exit/teardown can retry
+      // instead of silently losing the user's pre-Context layer state.
       this._contextSessionSnapshot = {
         enabledLayerIds: new Set(restoreState.enabledLayerIds),
         userAdded: new Set(),
@@ -4254,11 +4826,48 @@ export class StyleManager {
     if (restoreError) throw restoreError;
   }
 
+  /*
+   * Cross-mode cancellation and failure deliberately settle on Context OFF.
+   *
+   * A reinstatement transaction lived here for three review rounds and was
+   * removed on purpose. Restoring the prior mode is genuinely racy: the prior
+   * mode has to be read before the teardown, but a second request arriving
+   * while the first reinstatement is mid-activation reads `_contextMode` as
+   * null and inherits nothing, so two overlapping cancellations still land on
+   * OFF — and the only fix is a cross-transaction "logical prior mode" chain,
+   * which is new shared mutable state read while an earlier transaction is
+   * still awaiting. That trades a rare wrong resting state for a permanent
+   * interleaving hazard.
+   *
+   * The defect that started this was the LIE, not the OFF: the transition
+   * claimed to have cancelled cleanly while silently leaving Context off. So
+   * the resting state stays OFF and is REPORTED as such, with the failed layer
+   * ids preserved. A restore feature can be rebuilt post-launch on the
+   * generation discipline the surrounding transaction already follows.
+   */
+
   async _restoreContextSessionAfterLayerSettles(layerId, { notificationToken = null } = {}) {
     await this._dataManager?.waitForLayerSettled?.(layerId);
     return this._restoreContextSession({ notificationToken });
   }
 
+  /**
+   * Claim the visual restore lane for an explicit Context transition.
+   *
+   * Contacts OWNS detection while active (forced Dense @ 75%), so entering or
+   * leaving it is a visual-lane gesture exactly like the HUD or detection
+   * controls. Without this claim, the shared-view restore that lands 1.5 s into
+   * startup re-applied the link's `dm`/`dd` over the forced preset and Contacts
+   * lost its own overlay mid-session.
+   *
+   * Deliberately does NOT set `_detectionUserOverridden`: that flag means the
+   * OPERATOR hand-edited detection and suppresses the military-style
+   * auto-enable for the rest of the session. Context entry is not that, and
+   * conflating them would silently disable a separate landed behavior.
+   *
+   * Call only for VALIDATED explicit transitions — never for programmatic or
+   * restore-driven ones, which must stay eligible for the shared visual state.
+   */
   _claimContextVisualAuthority() {
     this.shareLinkManager?.claimRestoreLane?.('visual');
   }
@@ -4284,7 +4893,11 @@ export class StyleManager {
         await this._restoreContextSession({ notificationToken, signal });
         return isCurrent();
       }
-
+      // A cross-mode switch dismantles the prior mode BEFORE the new one is
+      // committed. If the caller aborts in that window the switch never lands,
+      // and the resting state is Context OFF — reported as such by
+      // setContextMode rather than dressed up as a clean cancellation. See the
+      // note above _restoreContextSessionAfterLayerSettles.
       const crossModeSwitch = Boolean(this._contextMode && this._contextMode !== mode);
       if (crossModeSwitch) {
         this._contextMode = null;
@@ -4295,7 +4908,9 @@ export class StyleManager {
       this._captureContextSessionSnapshot();
       this._contextMode = mode;
       this._syncContextModeButtons();
-
+      // Replay isolation must settle before Space Missions starts. Contacts
+      // keeps its non-dependency teardown in the background so slow source
+      // shutdown does not delay cockpit entry.
       try {
         await this._clearLayersOutsideContextMode(mode, { notificationToken, signal });
       } catch (error) {
@@ -4315,7 +4930,9 @@ export class StyleManager {
         return false;
       }
       if (!isCurrent()) return false;
-
+      // Entry is one transaction: isolation succeeded above, so a failed mode
+      // activation must roll the cleared layers back instead of stranding the
+      // user in a half-entered mode with an orphaned snapshot.
       const entryLayerId = mode === 'flights' ? 'military-awareness' : 'rocket-launches';
       if (mode === 'flights') {
         this._dataManager.setLayerParams('military-awareness', { passive: false });
@@ -4409,7 +5026,9 @@ export class StyleManager {
           this._contextTransitionFailedLayerIds = [...(transitionError?.failedLayerIds || [])];
           throw transitionError;
         }
-
+        // `null` means the requested entry was cancelled and its exact rollback
+        // completed. The action wrapper treats that as a silent non-commit,
+        // while callers still require literal `true` before expanding Context.
         return cancelledAndSettled ? null : false;
       }
       this._contextModeEntryIntent = null;
@@ -4447,7 +5066,8 @@ export class StyleManager {
     const allowed = contextAllowedLayerIds(mode);
     const pending = [];
     for (const [layerId] of this._dataManager.layers || []) {
-
+      // Effective visibility: a disallowed layer still mid-ENABLING must be
+      // isolated too, or it settles ON inside the exclusive mode.
       if (!allowed.has(layerId) && this._dataManager.isEffectivelyEnabled(layerId)) {
         pending.push({
           layerId,
@@ -4479,7 +5099,9 @@ export class StyleManager {
       this._renderRadioState(radioLayer.getUIState());
     }
     if (change?.type === 'visibility-transition') return;
-
+    // The effective mode must be read BEFORE the entering flag is cleared:
+    // the entry layer's own enable event is the one that clears it, and the
+    // session bookkeeping below needs to know a mode was being entered.
     const effectiveContextMode = this._contextModeEntering || this._contextMode;
     if (change?.type === 'visibility-cancelled') {
       const cancellationDisposition = spaceMissionEntryCancellationDisposition({
@@ -4543,7 +5165,10 @@ export class StyleManager {
     }
     if (change?.type === 'visibility-failed') {
       const failureMessage = `${change.layerId} could not ${change.enabled ? 'start' : 'stop'} cleanly`;
-
+      // A failed direct Context-shell START has already had its siblings
+      // cleared by the visibility guard. Wait outside the synchronous manager
+      // notification for this queue to settle, then reconcile the complete
+      // snapshot, including an uncertain failed shell.
       const needsDeferredShellRestore = (
         ['military-awareness', 'rocket-launches'].includes(change.layerId)
         && change.enabled
@@ -4558,7 +5183,9 @@ export class StyleManager {
               change.layerId,
               { notificationToken },
             );
-
+            // The wrapper owns failure announcements. On a successful rollback
+            // announce the original activation failure here so the same direct
+            // action still produces exactly one accessible notification.
             this._showToast(failureMessage);
             return true;
           },
@@ -4571,10 +5198,14 @@ export class StyleManager {
       return;
     }
     if (change?.type === 'visibility-will-change') {
-
+      // Explicit entry capture happens on the synchronous visibility-requested
+      // boundary. Keeping this later branch side-effect free prevents an
+      // awaited Clear/guard from replacing that authoritative pre-entry view.
       return;
     }
-
+    // Session bookkeeping must run BEFORE any exit path below: the exit
+    // handlers restore `snapshot ∪ userAdded`, so a stale entry here becomes
+    // a layer resurrected against the user's explicit disable.
     recordContextSessionUserChange({
       snapshot: this._contextSessionSnapshot,
       change,
@@ -4596,7 +5227,9 @@ export class StyleManager {
     }
     if (!this._contextModeChanging) {
       if (change.layerId === 'military-awareness') {
-
+        // The coordinator remains manager-addressable for restoration and
+        // programmatic routes, but Contacts is selected only from the
+        // dedicated right-side Global Context chooser.
         this._contextMode = change.enabled
           ? null
           : (this._contextMode === 'flights' ? null : this._contextMode);
@@ -4657,11 +5290,13 @@ export class StyleManager {
     if (this._contextFlightsView) this._contextFlightsView.hidden = !flightsActive;
     if (this._contextMissionsView) this._contextMissionsView.hidden = !missionsActive;
     this.cockpitView?.syncEntry();
-
+    // Every _contextMode mutation funnels through here; the sync no-ops until
+    // the transaction settles, so this is the activation/deactivation edge.
     this._syncContactsDetection();
     this._scheduleRightPanelLayout();
   }
 
+  /** Wire the independent Radio companion controls. */
   _initRadioPanel() {
     if (!this._radioPanel) return;
     this._radioTunerAbort?.abort();
@@ -4795,7 +5430,8 @@ export class StyleManager {
       if (this._radioTunerDragging || this._radioTunerSlider?.disabled) return false;
       refreshTunerBand();
       if (!this._radioTunerStations.length || !radioLayer.beginTuning()) return false;
-
+      // A tuner-owned camera preview must never replace the frozen directory.
+      // Only an explicit globe pointer/wheel gesture releases camera pinning.
       this._radioTunerBandPinnedForNavigation = true;
       this._radioTunerDragging = true;
       this._radioTuner?.classList.add('is-dragging');
@@ -4848,7 +5484,8 @@ export class StyleManager {
       }
       let result = null;
       if (commit && station) {
-
+        // Keep the exact band used by the drag so the selected channel cannot
+        // jump to a refreshed catalog slot while its camera flight settles.
         this._radioTunerBandPinnedForNavigation = true;
         result = radioLayer.commitTuningStation(station.id, { origin: 'user' });
       } else if (!commit) {
@@ -4856,13 +5493,16 @@ export class StyleManager {
       } else {
         radioLayer.endTuning();
       }
-
+      // Radio emits selection/tuning state synchronously. Keep both the logical
+      // drag and the no-transition class active until that state has settled,
+      // then restore the exact selected slot before permitting CSS motion.
       this._radioTunerDragging = false;
       this._radioTunerPointerId = null;
       this._radioTunerKeyboardKey = null;
       if (commit && (!result || result.ok)) refreshTunerBand();
       this._radioTunerDragSnapshot = null;
-
+      // Flush the snapped position while transitions are still disabled so
+      // removing the drag class cannot interpolate from the released gap.
       void this._radioTunerNeedle?.offsetLeft;
       this._radioTuner?.classList.remove('is-dragging');
       if (result && !result.ok) {
@@ -4957,7 +5597,10 @@ export class StyleManager {
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || !this._contextRadioDock?.classList.contains('disclosure-open')) return;
       event.preventDefault();
-
+      // Immediate: a plain stopPropagation() still lets every LATER listener on
+      // this same document run, so closing the disclosure ALSO dismissed the
+      // first-run launcher — one key, two actions. Matches the cockpit
+      // disclosure handler directly below.
       event.stopImmediatePropagation();
       setRadioDisclosure(false, { returnFocus: true });
     }, { capture: true, signal: this._radioTunerAbort.signal });
@@ -5010,7 +5653,9 @@ export class StyleManager {
     this._contextRadioMiniPrevBtn?.addEventListener('click', () => cycleRadio(-1));
     this._contextRadioMiniNextBtn?.addEventListener('click', () => cycleRadio(1));
     this._contextRadioMiniPlayBtn?.addEventListener('click', () => void radioLayer.togglePlayback({ origin: 'user' }));
-
+    // Cockpit owns the Cesium camera even though it intentionally clears
+    // viewer.trackedEntity. Station changes must never start the map-view
+    // rotation/fallback flights that would compete with its preUpdate pose.
     this._cockpitRadioPrevBtn?.addEventListener('click', () => cycleRadio(-1, { rotate: false }));
     this._cockpitRadioNextBtn?.addEventListener('click', () => cycleRadio(1, { rotate: false }));
     this._cockpitRadioPlayBtn?.addEventListener('click', () => void radioLayer.togglePlayback({ origin: 'user' }));
@@ -5045,7 +5690,7 @@ export class StyleManager {
       if (!beginTuner()) return;
       this._radioTunerPointerId = event.pointerId;
       this._radioTunerSlider.focus({ preventScroll: true });
-      try { this._radioTunerSlider.setPointerCapture(event.pointerId); } catch {                              }
+      try { this._radioTunerSlider.setPointerCapture(event.pointerId); } catch { /* capture is best effort */ }
       updateTunerFromPointer(event);
       event.preventDefault();
     }, tunerListenerOptions);
@@ -5071,12 +5716,12 @@ export class StyleManager {
       if (this._radioTunerPointerId !== event.pointerId) return;
       updateTunerFromPointer(event);
       finishTuner(true);
-      try { this._radioTunerSlider.releasePointerCapture(event.pointerId); } catch {                        }
+      try { this._radioTunerSlider.releasePointerCapture(event.pointerId); } catch { /* already released */ }
       event.preventDefault();
     }, tunerListenerOptions);
     this._radioTunerSlider?.addEventListener('pointercancel', (event) => {
       if (this._radioTunerPointerId !== null && this._radioTunerPointerId !== event.pointerId) return;
-      try { this._radioTunerSlider.releasePointerCapture(event.pointerId); } catch {                        }
+      try { this._radioTunerSlider.releasePointerCapture(event.pointerId); } catch { /* already released */ }
       finishTuner(false);
     }, tunerListenerOptions);
     this._radioTunerSlider?.addEventListener('lostpointercapture', (event) => {
@@ -5119,13 +5764,21 @@ export class StyleManager {
     };
     this.viewer?.canvas?.addEventListener('pointerdown', releaseNavigationBand, tunerListenerOptions);
     this.viewer?.canvas?.addEventListener('wheel', releaseNavigationBand, tunerListenerOptions);
-
+    // The directory order is catalog/filter authority, not camera authority.
+    // Globe motion therefore never rebuilds or re-ranks the frequency band.
     this._radioTunerCameraRemove?.();
     this._radioTunerCameraRemove = null;
     this._radioSelectedHandler = () => this.setPanelCollapsed('radio-panel', false);
     document.addEventListener('gev:radio-selected', this._radioSelectedHandler);
   }
 
+  /**
+   * Reveal the newly enabled directory and transport inside Context without
+   * moving focus, the page, or the globe. Only the expanded Enable path calls
+   * this helper.
+   * @param {HTMLElement} trigger Initiating Radio Enable button.
+   * @returns {Promise<boolean>} Whether the internal scroller moved.
+   */
   async _revealRadioControlsAfterExplicitEnable(trigger) {
     const contextPanel = document.getElementById('global-context-panel');
     const scroller = contextPanel?.querySelector('.global-context-panel-inner');
@@ -5156,6 +5809,12 @@ export class StyleManager {
     return true;
   }
 
+  /**
+   * Bring the embedded Radio section into the expanded Context scroller.
+   * This never changes Radio power, playback, selection, or Context mode.
+   * @param {{focusTarget?: HTMLElement|null}} [options]
+   * @returns {Promise<boolean>} Whether the internal scroller moved.
+   */
   async _revealRadioPanelInsideContext({ focusTarget = null } = {}) {
     const contextPanel = document.getElementById('global-context-panel');
     const scroller = contextPanel?.querySelector('.global-context-panel-inner');
@@ -5181,6 +5840,7 @@ export class StyleManager {
     return moved;
   }
 
+  /** Keep the Context header Radio shortcut truthful for its current route. */
   _syncContextRadioLauncherState() {
     if (!this._contextRadioToggleBtn) return;
     const contextPanel = document.getElementById('global-context-panel');
@@ -5202,6 +5862,7 @@ export class StyleManager {
     this._contextRadioToggleBtn.title = `${action} compact Radio controls`;
   }
 
+  /** Render Radio state without making playback or Context decisions. */
   _renderRadioState(state) {
     if (!state || !this._radioPanel) return;
     const lifecycle = this._dataManager?.getLayerLifecycleState?.('radio') || null;
@@ -5440,6 +6101,13 @@ export class StyleManager {
     this._scheduleRightPanelLayout();
   }
 
+  /**
+   * Activates an explicit CCTV target, then releases tracking before its camera
+   * flight. Cockpit mode keeps tracking and suppresses only the flight.
+   * @param {Function} activate CCTV target activation returning its camera ID.
+   * @param {Function} focus CCTV camera flight receiving the activated ID.
+   * @returns {*} Focus operation result.
+   */
   _runExplicitCctvFocus(activate, focus) {
     if (this._disposed) return false;
     const cameraId = activate();
@@ -5447,6 +6115,12 @@ export class StyleManager {
     return this._runExplicitNavigation('camera', () => focus(cameraId));
   }
 
+  /**
+   * Wires up all CCTV panel controls: enable/disable, nearest/prev/next camera,
+   * camera select dropdown, focus, coverage, auto-hop, projection,
+   * manual calibration sliders, and save/reset buttons.
+   * @returns {void}
+   */
   _initCctvPanel() {
     if (!this._cctvPanel) return;
 
@@ -5482,7 +6156,9 @@ export class StyleManager {
       const cameraId = this._cctvSelect.value;
       if (!cameraId) return;
       if (!await this._toggleCctvEnabled(true)) return;
-
+      // Picking a camera from the dropdown flies to it. The catalog spans
+      // three metros, so a bare selection used to leave the view in the old
+      // city with a camera active thousands of km away.
       this._runExplicitCctvFocus(
         () => (cctvLayer.selectCamera(cameraId) ? cameraId : null),
         (selectedId) => cctvLayer.focusCamera(selectedId, 2.2),
@@ -5523,6 +6199,9 @@ export class StyleManager {
       this._dataManager?.setLayerParams('cctv', { calibrationMode: !current }, { origin: 'user' });
     });
 
+    // Click-to-edit pose readout: each chip swaps to a number input; Enter or
+    // blur commits (converted to a calibration offset against basePose),
+    // Escape cancels. Delegated so re-renders never re-bind.
     this._cctvCalReadout?.addEventListener('click', (event) => {
       const chip = event.target.closest?.('.cctv-cal-value');
       if (!chip || chip.disabled || chip.querySelector('input')) return;
@@ -5547,10 +6226,18 @@ export class StyleManager {
     this._syncCctvPanelViewport();
   }
 
+  /**
+   * Returns the currently active CCTV camera ID from state or the select dropdown.
+   * @returns {string} Camera ID, or empty string if none.
+   */
   _activeCctvCameraId() {
     return this._cctvState?.activeCameraId || this._cctvSelect?.value || '';
   }
 
+  /**
+   * Clears the preview and invalidates any in-flight preload.
+   * @returns {void}
+   */
   _clearCctvFrame() {
     this._cctvFrameRequestToken += 1;
     this._cctvFramePreloader = null;
@@ -5565,11 +6252,31 @@ export class StyleManager {
     this._cctvFrameWrap?.classList.remove('loading', 'has-frame');
   }
 
+  /**
+   * Fetches a replacement frame OFF-DOM and assigns it to the live element
+   * only once it has decoded.
+   *
+   * The live <img> is never pointed at an unresolved URL. A completed
+   * preload is already in the HTTP cache, so assigning `src` swaps in a
+   * single paint — the browser's own atomic behavior. A slow or failed
+   * fetch never reaches the element at all, so settled pixels survive.
+   *
+   * (A two-slot crossfade was tried and reverted: with no z-index the slots
+   * paint in DOM order, so promotion was asymmetric and yanked the visible
+   * layer once per refresh — a flicker on every feed cycle. Measured against
+   * main, which never blanked on a successful refresh in the first place.)
+   *
+   * @param {string} src
+   * @param {string} cameraId
+   * @param {boolean} cameraChanged
+   * @returns {void}
+   */
   _queueCctvFrame(src, cameraId, cameraChanged) {
     if (!this._cctvFrame || !src) return;
 
     if (cameraChanged) {
-
+      // A different camera gets an honest acquisition state. Never retain
+      // the prior camera's pixels under the newly selected metadata.
       this._cctvFrame.classList.remove('active');
       this._cctvFrame.removeAttribute('src');
       this._cctvFrameWrap?.classList.remove('has-frame');
@@ -5592,6 +6299,14 @@ export class StyleManager {
     preloader.src = src;
   }
 
+  /**
+   * Commits a decoded frame to the live element, or records the failure
+   * without disturbing whatever is already on screen.
+   * @param {number} token - Request token; a stale one is ignored.
+   * @param {string} src
+   * @param {boolean} ok
+   * @returns {void}
+   */
   _settleCctvFrame(token, src, ok) {
     if (!this._cctvFrame || token !== this._cctvFrameRequestToken) return;
     this._cctvFramePreloader = null;
@@ -5604,7 +6319,7 @@ export class StyleManager {
     );
 
     if (!ok) {
-
+      // Leave the element untouched — a settled frame stays on screen.
       this._cctvFrame.dataset.error = 'true';
       syncBadge();
       return;
@@ -5617,6 +6332,13 @@ export class StyleManager {
     syncBadge();
   }
 
+  /**
+   * Keeps the source badge truthful about the visible frame lifecycle. Health
+   * may already be OK while the browser is still decoding the requested image.
+   * @param {object|null} activeCamera
+   * @param {boolean} enabled
+   * @returns {void}
+   */
   _syncCctvSourceBadge(activeCamera, enabled) {
     if (!this._cctvSourceBadge) return;
     if (!enabled || !activeCamera) {
@@ -5641,6 +6363,10 @@ export class StyleManager {
     this._cctvSourceBadge.dataset.frameState = 'ready';
   }
 
+  /**
+   * Resets calibration for the active CCTV camera to its server defaults.
+   * @returns {void}
+   */
   _resetCctvCalibration() {
     const cameraId = this._activeCctvCameraId();
     if (!cameraId || !this._dataManager) return;
@@ -5654,6 +6380,13 @@ export class StyleManager {
     this._showToast('CCTV calibration reset');
   }
 
+  /**
+   * Swaps a readout chip's text for an inline number input. Enter/blur commits
+   * (converted to a calibration offset patch), Escape cancels. The next state
+   * re-render restores the chip text either way.
+   * @param {HTMLButtonElement} chip - The clicked `.cctv-cal-value` element.
+   * @returns {void}
+   */
   _beginCctvCalValueEdit(chip) {
     const field = CCTV_CAL_FIELDS[chip.dataset.calField];
     const activeCamera = this._cctvState?.activeCamera;
@@ -5682,7 +6415,7 @@ export class StyleManager {
             selectedCameraId: cameraId,
             calibration: { cameraId, patch: field.toPatch(typed, activeCamera.basePose) },
           }, { origin: 'user' });
-          return;
+          return; // re-render restores the chip text from fresh state
         }
       }
       this._syncCctvCalReadout(!!this._cctvState?.enabled, this._cctvState?.activeCamera || null);
@@ -5696,6 +6429,13 @@ export class StyleManager {
     input.addEventListener('click', (event) => event.stopPropagation());
   }
 
+  /**
+   * Synchronizes the pose readout chips, ADJUST button, and SAVE/RESET
+   * disabled states with the active camera.
+   * @param {boolean} enabled - Whether the CCTV layer is currently enabled.
+   * @param {object|null} activeCamera - The active camera data object (may be null).
+   * @returns {void}
+   */
   _syncCctvCalReadout(enabled, activeCamera) {
     const canCalibrate = !!enabled && !!activeCamera;
     if (this._cctvAdjustBtn) {
@@ -5706,7 +6446,7 @@ export class StyleManager {
     }
     if (this._cctvCalReadout) {
       for (const chip of this._cctvCalReadout.querySelectorAll('.cctv-cal-value')) {
-        if (chip.querySelector('input')) continue;
+        if (chip.querySelector('input')) continue; // an edit is in flight — don't clobber
         const field = CCTV_CAL_FIELDS[chip.dataset.calField];
         if (!field) continue;
         const value = canCalibrate ? field.get(activeCamera) : null;
@@ -5721,6 +6461,12 @@ export class StyleManager {
     }
   }
 
+  /**
+   * Toggles the CCTV layer enabled state. When enabling and no camera is active,
+   * auto-focuses on the nearest camera.
+   * @param {boolean} [forceState] - Explicit on/off. Omit to toggle.
+   * @returns {Promise<boolean>} True if the layer is now in the requested state.
+   */
   async _toggleCctvEnabled(forceState) {
     if (!this._dataManager || !this._dataManager.layers?.has('cctv')) {
       this._showToast('CCTV layer unavailable');
@@ -5746,6 +6492,13 @@ export class StyleManager {
     return true;
   }
 
+  /**
+   * Maps a `deriveCalBadge` value (cctv.js) to its panel copy. Single source
+   * of truth for CAL-badge casing — used by both the quality chip and the
+   * meta line so the two never drift onto different label conventions.
+   * @param {'calibrated'|'curated'|'raw-prior'|null} badge - Badge state from cctv.js.
+   * @returns {string} Display label, or '--' when there is no active camera.
+   */
   _calBadgeLabel(badge) {
     switch (badge) {
       case 'calibrated': return 'CALIBRATED';
@@ -5755,6 +6508,14 @@ export class StyleManager {
     }
   }
 
+  /**
+   * Full re-render of the CCTV panel UI from a CCTV layer state snapshot.
+   * Updates enable button, camera select dropdown, navigation buttons,
+   * coverage/auto-hop/projection toggles, quality chip, source badge,
+   * metadata line, frame image, calibration controls, and summary text.
+   * @param {object|null} state - CCTV layer UI state, or null to render empty.
+   * @returns {void}
+   */
   _renderCctvState(state) {
     this._cctvState = state || null;
     const cameras = state?.cameras || [];
@@ -5762,6 +6523,13 @@ export class StyleManager {
     const activeId = state?.activeCameraId || '';
     const activeCamera = state?.activeCamera || null;
 
+    // Auto-expand the panel when the active camera CHANGES to a new non-null
+    // id while the layer is enabled. Covers click-on-globe, panel controls,
+    // and voice (selectCamera/cycleCamera/focusNearest all notify through
+    // this subscription). The last-seen guard keeps routine notifications
+    // from re-expanding a panel the user deliberately collapsed, and timed
+    // auto-hop transitions only expand on the first activation so the panel
+    // does not pop open on every hop.
     const effectiveActiveId = enabled ? (activeId || null) : null;
     const isFirstActivation = this._lastSeenCctvActiveId === null;
     if (effectiveActiveId
@@ -5807,7 +6575,8 @@ export class StyleManager {
     }
 
     if (this._cctvCoverageBtn) {
-
+      // Tri-state (viewshed design §3b): off → on (wireframes) → viewshed
+      // (color-coded volumes). The click handler cycles; this renders.
       const mode = state?.coverageMode || (state?.showCoverage ? 'on' : 'off');
       this._cctvCoverageBtn.classList.toggle('active', mode !== 'off');
       this._cctvCoverageBtn.textContent = mode === 'viewshed'
@@ -5831,7 +6600,13 @@ export class StyleManager {
     }
 
     if (this._cctvQualityChip) {
-
+      // CAL badge (cctv-v2 design §3b, amended by LOCKED §9.2 — panel-only,
+      // no in-world tint): three states driven by cctv.js's deriveCalBadge,
+      // no client-side scoring math. Casing is unified via _calBadgeLabel so
+      // the chip and the meta line never drift onto different conventions.
+      // Save-gated persistence (viewshed design §3e): unsaved live edits show
+      // EDITED on top of whatever the persisted badge state is — SAVE CAL
+      // promotes to CALIBRATED, RESET CAL clears.
       const badge = activeCamera?.calBadge || null;
       const dirty = !!activeCamera?.calDirty;
       this._cctvQualityChip.textContent = dirty
@@ -5863,7 +6638,10 @@ export class StyleManager {
       const nextCameraId = enabled ? (activeCamera?.id || '') : '';
       const cameraChanged = this._cctvFrame.dataset.cameraId !== nextCameraId;
       const frameLoading = this._cctvFrame.dataset.loading === 'true';
-
+      // A same-camera refresh waits for the current image to settle. Replacing
+      // src every 10 seconds can cancel a slow but healthy decode forever and
+      // leave SNAPSHOT · OK beside a blank/loading preview. Camera changes are
+      // immediate so navigation never waits on the prior camera's request.
       if (nextSrc && (cameraChanged || (!frameLoading && this._cctvFrame.dataset.currentSrc !== nextSrc))) {
         this._queueCctvFrame(nextSrc, nextCameraId, cameraChanged);
       }
@@ -5876,6 +6654,13 @@ export class StyleManager {
     this._typeCctvSummary(state?.summary || 'Enable CCTV to start camera-linked intelligence summaries.');
   }
 
+  /**
+   * Typewriter-animates CCTV summary text into the summary element.
+   * Skips animation if the text hasn't changed since the last call.
+   * Advances 3 characters per 20ms tick for a fast teletype effect.
+   * @param {string} text - Summary text to display.
+   * @returns {void}
+   */
   _typeCctvSummary(text) {
     if (!this._cctvSummary) return;
     const nextText = String(text || '').trim() || 'No summary available.';
@@ -5897,14 +6682,30 @@ export class StyleManager {
     }, 20);
   }
 
+  /**
+   * Returns the versioned localStorage key for a panel's saved position.
+   * @param {string} panelId - DOM id of the panel.
+   * @returns {string} localStorage key.
+   */
   _panelStorageKey(panelId) {
     return `godsEyeView.${PANEL_POSITION_STORAGE_VERSION}.panelPos.${panelId}`;
   }
 
+  /**
+   * Returns the versioned localStorage key for a panel's collapsed state.
+   * @param {string} panelId - DOM id of the panel.
+   * @returns {string} localStorage key.
+   */
   _panelCollapseStorageKey(panelId) {
     return `godsEyeView.${PANEL_LAYOUT_STORAGE_VERSION}.panelCollapsed.${panelId}`;
   }
 
+  /**
+   * Restores a panel's collapsed/expanded state from localStorage.
+   * Falls back to the CSS class default if no saved state exists.
+   * @param {string} panelId - DOM id of the panel.
+   * @returns {void}
+   */
   _restorePanelCollapsedState(panelId, { allowStored = true } = {}) {
     const panelEl = document.getElementById(panelId);
     if (!panelEl) return;
@@ -5916,23 +6717,43 @@ export class StyleManager {
         if (stored === '1') collapsed = true;
         if (stored === '0') collapsed = false;
       } catch {
-
+        // storage unavailable
       }
     }
-
+    // DISPLAY starts COLLAPSED for a first-time visitor, then respects the
+    // user's persisted choice like every other panel.
+    //
+    // It used to start expanded, to advertise the HUD / DETECT / 3D toggles.
+    // That reason expired when those became ON by default: the rail now opens
+    // to offer controls for things already happening, while competing with the
+    // first-run mission card for the one first impression there is. A stored
+    // choice still wins in both directions, so anyone who opens it keeps it.
     if (panelId === 'pp-toggles' && stored === null) collapsed = true;
     panelEl.classList.toggle('collapsed', collapsed);
     this._syncPanelCollapseButton(panelEl);
   }
 
+  /**
+   * Persists a panel's collapsed state ('1' or '0') to localStorage.
+   * @param {string} panelId - DOM id of the panel.
+   * @param {boolean} collapsed - Whether the panel is collapsed.
+   * @returns {void}
+   */
   _savePanelCollapsedState(panelId, collapsed) {
     try {
       localStorage.setItem(this._panelCollapseStorageKey(panelId), collapsed ? '1' : '0');
     } catch {
-
+      // storage unavailable
     }
   }
 
+  /**
+   * Builds one fixed right-side rail from Display, CCTV, its parameter
+   * controls, and Global Context (which owns the nested Radio companion).
+   * The rail then measures the live HUD chrome at runtime so it can stay
+   * aligned and within the available vertical corridor.
+   * @returns {void}
+   */
   _initRightPanelAdaptiveLayout() {
     const stack = this._rightPanelStack;
     if (!stack || !this._ppToggles) return;
@@ -6029,6 +6850,13 @@ export class StyleManager {
     });
   }
 
+  /**
+   * Places the right rail inside the visible HUD-safe corridor. When the
+   * corridor is too short, the expanded panel receives the remaining height
+   * with internal scrolling. Tactical HUD hides collapsed sibling launchers
+   * while a panel is expanded; other HUD layouts keep them visible.
+   * @returns {void}
+   */
   _syncRightPanelAdaptiveLayout() {
     const stack = this._rightPanelStack;
     if (!stack) return;
@@ -6099,7 +6927,10 @@ export class StyleManager {
     const displayScrollTop = this._displayPortalScrollRestoreOwner === 'standard'
       ? this._standardDisplayScrollTop
       : (this._ppToggles?.scrollTop || 0);
-
+    // Measure intrinsic content, not the allocation written by the previous
+    // layout pass. Display is the exception: its own scrollHeight already
+    // exposes every control, and removing its live allocation can reset the
+    // user's scroll position while HUD or preset content is settling.
     for (const panel of visiblePanels) {
       if (!panel.classList.contains('collapsed') && panel !== this._ppToggles) {
         panel.style.removeProperty('--right-panel-allocated-height');
@@ -6142,7 +6973,9 @@ export class StyleManager {
     const preferredExpandedPanel = expandedPanelsInDomOrder.find(
       (panel) => panel.id === this._rightStackPreferredPanelId,
     ) || focusedExpandedPanel;
-
+    // Match the left lane: allocation order follows the latest explicit
+    // disclosure, not DOM order. A focused panel is the fallback owner so
+    // temporary presentation collapse never strands keyboard focus.
     const expandedPanels = preferredExpandedPanel
       ? [preferredExpandedPanel, ...expandedPanelsInDomOrder.filter((panel) => panel !== preferredExpandedPanel)]
       : expandedPanelsInDomOrder;
@@ -6174,7 +7007,12 @@ export class StyleManager {
       this._scheduleRightPanelLayout();
       return;
     }
-
+    // Write-if-changed. This pass runs on the 500 ms stats cadence, and an
+    // unconditional REMOVE-then-SET of an unchanged allocation is two style
+    // mutations per tick on `#pp-toggles` (the one panel the measure-strip
+    // above deliberately skips) — churn that reads as a genuine panel move to
+    // the world-overlay host's occluder observer and defeats parked-idle
+    // render savings. Only a real allocation change may touch the attribute.
     expandedPanels.forEach((panel, index) => {
       const next = `${expandedHeights[index].toFixed(1)}px`;
       if (panel.style.getPropertyValue('--right-panel-allocated-height') !== next) {
@@ -6203,6 +7041,13 @@ export class StyleManager {
 
   }
 
+  /**
+   * Initializes the adaptive left accordion. The layout engine measures the
+   * actual HUD/chrome rectangles that intersect the left lane, then decides
+   * whether collapsed sibling labels can remain visible beside the expanded
+   * panel. No decision is keyed to a specific panel or HUD variant.
+   * @returns {void}
+   */
   _initLeftPanelAdaptiveLayout() {
     const stack = this._leftPanelStack;
     if (!stack) return;
@@ -6254,7 +7099,9 @@ export class StyleManager {
       this._leftStackHudTransitionHandler = (event) => {
         if (event.propertyName === 'opacity' || event.propertyName === 'visibility') {
           this._scheduleLeftPanelLayout({ reconsiderAutoCollapse: true });
-
+          // The Cockpit strip hangs off the HUD's REC readout, so it has to
+          // remeasure on the same event: the readout keeps its rect through
+          // the whole fade and only stops counting once the HUD has retired.
           this.cockpitView?.scheduleContextLayout();
         }
       };
@@ -6262,7 +7109,10 @@ export class StyleManager {
     }
 
     this._leftStackCockpitModeHandler = () => {
-
+      // Cockpit mode repositions the peripheral HUD and reveals its own
+      // bottom-left context card. Measure after those styles have committed so
+      // the accordion remains in the same obstacle-safe lane instead of
+      // jumping to a cockpit-specific top anchor.
       this._scheduleLeftPanelLayout();
       requestAnimationFrame(() => this._scheduleLeftPanelLayout());
       setTimeout(() => this._scheduleLeftPanelLayout(), 300);
@@ -6272,6 +7122,10 @@ export class StyleManager {
     this._scheduleLeftPanelLayout();
   }
 
+  /**
+   * Batches adaptive accordion work into one animation frame.
+   * @returns {void}
+   */
   _scheduleLeftPanelLayout({ reconsiderAutoCollapse = false } = {}) {
     if (reconsiderAutoCollapse) this._leftStackReconsiderAutoCollapse = true;
     if (!this._leftPanelStack || this._leftStackLayoutFrame !== null) return;
@@ -6288,6 +7142,13 @@ export class StyleManager {
     });
   }
 
+  /**
+   * Estimates an expanded panel's unconstrained content height from its
+   * visible direct children and their scroll extents. This avoids treating a
+   * flex-grown panel as naturally tall while still accounting for nested lists.
+   * @param {HTMLElement} panel - Expanded accordion panel.
+   * @returns {number} Natural height in rendered CSS pixels.
+   */
   _measureLeftPanelNaturalHeight(panel) {
     const inner = [...panel.children].find((child) => !child.classList.contains('panel-glow'));
     if (!inner) return Math.ceil(panel.scrollHeight || panel.getBoundingClientRect().height);
@@ -6315,6 +7176,12 @@ export class StyleManager {
     return Math.ceil(contentBottom + paddingBottom + wrapperChrome);
   }
 
+  /**
+   * Measures a live obstacle-free corridor for the left accordion and toggles
+   * focus mode only when the expanded panel plus sibling labels cannot fit.
+   * Safe boundaries are written as viewport-relative CSS values.
+   * @returns {void}
+   */
   _syncLeftPanelAdaptiveLayout() {
     const stack = this._leftPanelStack;
     if (!stack) return;
@@ -6328,6 +7195,8 @@ export class StyleManager {
       }
     }
 
+    // The existing narrow-screen composition has its own full-width stack.
+    // Keep this desktop lane engine from fighting those dedicated rules.
     if (window.matchMedia('(max-width: 720px)').matches) {
       stack.classList.remove('layout-focus');
       stack.classList.remove('layout-tail');
@@ -6384,6 +7253,9 @@ export class StyleManager {
 
     const obstacleSafeBottom = safeBottom;
 
+    // Keep the accordion visually centered when the balanced corridor remains
+    // useful. During live viewport-height changes, retain the aligned lane
+    // instead of extending a tiny midpoint corridor through a lower obstacle.
     const minimumLaneHeight = viewportHeight * 0.16;
     ({ safeTop, safeBottom } = resolvePanelStackCorridor({
       viewportHeight,
@@ -6405,11 +7277,16 @@ export class StyleManager {
     const preferredExpandedPanel = expandedPanelsInDomOrder.find(
       (panel) => panel.id === this._leftStackPreferredPanelId,
     );
-
+    // Auto-collapse is a presentation fallback, not permission to undo the
+    // user's newest disclosure. Measure and allocate that explicitly opened
+    // panel first so an older expanded sibling yields when the corridor cannot
+    // usefully present both (for example Map Stack followed by Scenes).
     const expandedPanels = preferredExpandedPanel
       ? [preferredExpandedPanel, ...expandedPanelsInDomOrder.filter((panel) => panel !== preferredExpandedPanel)]
       : expandedPanelsInDomOrder;
-
+    // Clear the prior pass before reading intrinsic heights. The allocated
+    // outer height and the inner scroller otherwise feed their constrained
+    // size back into the next HUD-mode calculation.
     for (const panel of expandedPanels) {
       panel.style.removeProperty('--left-panel-allocated-height');
     }
@@ -6441,7 +7318,10 @@ export class StyleManager {
     const tailRequiredHeight = naturalExpandedHeight
       + siblingHeight
       + rowGap * Math.max(0, panels.length - 1);
-
+    // A compact expansion should not make the whole control stack jump down
+    // merely to center a few short rows. Preserve the normal top anchor when
+    // the centered stack would begin below it; tall stacks can still grow
+    // upward around the viewport midpoint as their content requires.
     const centeredTailTop = viewportMidpoint - tailRequiredHeight * 0.5;
     const tailLayoutTop = Math.min(centeredTailTop, safeTop);
     const tailLayoutBottom = tailLayoutTop + tailRequiredHeight;
@@ -6451,7 +7331,9 @@ export class StyleManager {
       && tailLayoutTop >= obstacleSafeTop - tailTolerance
       && tailLayoutBottom <= obstacleSafeBottom + tailTolerance;
     const shouldFocus = exceedsCenteredCorridor && !shouldTail;
-
+    // Focus mode owns the lane, so let every expanded panel share the full
+    // obstacle-safe corridor. Tail/normal layouts keep the balanced
+    // viewport centering used for compact accordion stacks.
     const layoutTop = shouldFocus
       ? obstacleSafeTop
       : shouldTail ? tailLayoutTop : safeTop;
@@ -6506,15 +7388,27 @@ export class StyleManager {
     stack.dataset.tailAvailableHeightPct = ((tailAvailableHeight / viewportHeight) * 100).toFixed(2);
     stack.dataset.expandedCount = String(expandedPanels.length);
 
+    // Cockpit Display/Radio live in the opposite margin and no longer borrow
+    // this corridor: the left accordion's top is solved against left-lane
+    // obstacles, which put the strip straight through the briefing card.
+    // CockpitView.syncSignalLayout() owns `--cockpit-utility-top` instead.
+
     for (const panel of panels) {
       const hiddenSibling = shouldFocus && panel.classList.contains('collapsed');
       if (hiddenSibling) panel.setAttribute('aria-hidden', 'true');
       else panel.removeAttribute('aria-hidden');
     }
-
+    // The right controls share this top baseline; update them after the left
+    // accordion commits an HUD-variant or obstacle-driven position change.
     this._scheduleRightPanelLayout();
   }
 
+  /**
+   * Updates collapse button glyphs based on panel state. Right-rail panels
+   * use directional arrows; left-stack panels use +/- symbols.
+   * @param {HTMLElement} panelEl - The panel DOM element.
+   * @returns {void}
+   */
   _syncPanelCollapseButton(panelEl) {
     const isRightRail = ['pp-toggles', 'cctv-panel', 'global-context-panel'].includes(panelEl?.id);
     const collapsed = panelEl.classList.contains('collapsed');
@@ -6553,6 +7447,12 @@ export class StyleManager {
     }
   }
 
+  /**
+   * Converts a panel from left-positioned to right-anchored so it expands
+   * leftward on resize. Used for the right-rail parameter panel.
+   * @param {HTMLElement} panelEl - The panel to re-anchor.
+   * @returns {void}
+   */
   _pinPanelToRight(panelEl) {
     if (!panelEl) return;
     const rect = panelEl.getBoundingClientRect();
@@ -6561,13 +7461,21 @@ export class StyleManager {
     panelEl.style.left = 'auto';
   }
 
+  /**
+   * Restores a panel's top/left position from localStorage.
+   * Right-rail panels are additionally pinned to the right edge.
+   * @param {string} panelId - DOM id of the panel.
+   * @param {HTMLElement} panelEl - The panel DOM element.
+   * @returns {void}
+   */
   _restorePanelPosition(panelId, panelEl) {
     try {
       const raw = localStorage.getItem(this._panelStorageKey(panelId));
       if (!raw) return;
       const pos = JSON.parse(raw);
       if (!pos || typeof pos.left !== 'number' || typeof pos.top !== 'number') return;
-
+      // Clamp to the viewport: a position saved at one window size would otherwise land off-screen at
+      // another (audit U2 — observed a panel at x:-192). The drag handler clamps; restore must too.
       const { left, top } = this._clampToViewport(Math.round(pos.left), Math.round(pos.top), panelEl);
       panelEl.style.left = `${left}px`;
       panelEl.style.top = `${top}px`;
@@ -6577,10 +7485,18 @@ export class StyleManager {
         this._pinPanelToRight(panelEl);
       }
     } catch {
-
+      // ignore malformed saved panel position
     }
   }
 
+  /**
+   * Clamp a desired left/top so the panel stays fully on-screen (6px inset), matching the drag
+   * clamp (ui.js ~1822). Width/height are position-independent, so reading the rect first is safe.
+   * @param {number} left - desired left (px)
+   * @param {number} top - desired top (px)
+   * @param {HTMLElement} panelEl - the panel element
+   * @returns {{left:number, top:number}}
+   */
   _clampToViewport(left, top, panelEl) {
     const rect = panelEl.getBoundingClientRect();
     const maxLeft = Math.max(6, window.innerWidth - rect.width - 6);
@@ -6591,6 +7507,12 @@ export class StyleManager {
     };
   }
 
+  /**
+   * Persists a panel's current bounding-rect position to localStorage.
+   * @param {string} panelId - DOM id of the panel.
+   * @param {HTMLElement} panelEl - The panel DOM element.
+   * @returns {void}
+   */
   _savePanelPosition(panelId, panelEl) {
     const rect = panelEl.getBoundingClientRect();
     try {
@@ -6599,10 +7521,29 @@ export class StyleManager {
         top: Math.round(rect.top),
       }));
     } catch {
-
+      // storage unavailable
     }
   }
 
+  /**
+   * Makes a panel draggable via its handle element. Implements:
+   * - Z-order promotion: each pointerdown increments the global z-counter
+   *   so the clicked panel floats above siblings.
+   * - Viewport clamping: drag moves are clamped to a 6px inset from all edges.
+   * - Right-rail pinning: pp-toggles panel is re-anchored right after drag.
+   * - CCTV viewport sync: cctv-panel recalculates scroll height after drag.
+   * @param {string} panelId - DOM id of the panel.
+   * @param {HTMLElement} panelEl - The panel DOM element.
+   * @param {HTMLElement} handleEl - The drag handle element within the panel.
+   * @returns {void}
+   */
+  /**
+   * Promotes a panel to the top of the panel z band [PANEL_Z_BASE, PANEL_Z_MAX].
+   * Renormalizes all promoted panels when the band is exhausted so panels can
+   * never climb above the voice pill (150), toasts (200), or clean-view exit (300).
+   * @param {HTMLElement} panelEl - Panel to bring to front.
+   * @returns {void}
+   */
   _promotePanelZ(panelEl) {
     this._panelZCounter += 1;
     if (this._panelZCounter > PANEL_Z_MAX) {
@@ -6620,7 +7561,7 @@ export class StyleManager {
   }
 
   _makePanelDraggable(panelId, panelEl, handleEl) {
-
+    // Z-order promotion: bring clicked panel to front of the stacking context
     panelEl.addEventListener('pointerdown', () => {
       this._promotePanelZ(panelEl);
     });
@@ -6686,7 +7627,8 @@ export class StyleManager {
     for (const spec of SHARE_PANEL_STATE_SPECS) {
       const panelEl = document.getElementById(spec.id);
       if (!panelEl) continue;
-
+      // Responsive auto-collapse is presentation only; the recipient should
+      // restore the user's explicit expanded preference at its own viewport.
       const collapsed = panelEl.classList.contains('layout-auto-collapsed')
         ? false
         : panelEl.classList.contains('collapsed');
@@ -6720,6 +7662,15 @@ export class StyleManager {
     this.shareLinkManager?.onPanelStateChange?.();
   }
 
+  /**
+   * Programmatically collapses or expands a panel, persists the state,
+   * and triggers layout recalculation for dependent panels.
+   * @param {string} panelId - DOM id of the panel.
+   * @param {boolean} collapsed - Whether to collapse the panel.
+   * @param {object} [options] Disclosure ownership options.
+   * @param {boolean} [options.explicit=false] Whether a direct user action owns the panel lane.
+   * @returns {void}
+   */
   setPanelCollapsed(panelId, collapsed, {
     explicit = false,
     restore = false,
@@ -6812,6 +7763,11 @@ export class StyleManager {
     if (syncShare) this.shareLinkManager?.onPanelStateChange?.();
   }
 
+  /**
+   * Toggles "clean view" mode which hides all UI panels via a CSS body class.
+   * @param {boolean} [forceEnabled] - Explicit on/off. Omit to toggle.
+   * @returns {void}
+   */
   toggleCleanView(forceEnabled) {
     const shouldEnable = typeof forceEnabled === 'boolean'
       ? forceEnabled
@@ -6823,6 +7779,16 @@ export class StyleManager {
     this._scheduleLeftPanelLayout();
   }
 
+  // ── Public control facade ──────────────────────────────────────────────
+  // Deliberate API for voice tools and scripting. Every setter keeps the DOM
+  // sliders, share-link state, and scene snapshots in sync, and returns
+  // { ok, ...resultingState } so callers confirm only what actually happened.
+
+  /**
+   * Sets HUD visibility mode. 'auto' restores style-driven show/hide.
+   * @param {'on'|'off'|'auto'} mode - Visibility mode.
+   * @returns {{ok: boolean, visible?: boolean, layout?: string, error?: string}}
+   */
   setHudVisible(mode) {
     const normalized = String(mode ?? '').toLowerCase();
     if (!['on', 'off', 'auto'].includes(normalized)) {
@@ -6835,6 +7801,11 @@ export class StyleManager {
     return { ok: true, visible: !!this.hud.visible, mode: normalized, layout: this.hud.getVariant() };
   }
 
+  /**
+   * Switches the HUD layout variant.
+   * @param {'tactical'|'operator'|'minimal'} variantName - Layout variant.
+   * @returns {{ok: boolean, layout?: string, visible?: boolean, error?: string}}
+   */
   setHudLayout(variantName) {
     const variant = String(variantName ?? '').toLowerCase();
     if (!['tactical', 'operator', 'minimal'].includes(variant)) {
@@ -6845,6 +7816,10 @@ export class StyleManager {
     return { ok: true, layout: this.hud.getVariant(), visible: !!this.hud.visible };
   }
 
+  /**
+   * Reads current detection overlay state (engine mode + UI density percent).
+   * @returns {{detectionMode: string, densityPct: number|null, allocationStrategy:string, fadePct:number, outsideOpacityPct:number}}
+   */
   getDetectionState() {
     const pct = this._detectionDensitySlider
       ? parseInt(this._detectionDensitySlider.value, 10)
@@ -6858,10 +7833,24 @@ export class StyleManager {
     };
   }
 
+  /** Read-only overlay diagnostics used by browser QA and regression harnesses. */
   getDetectionDiagnostics() {
     return readDetectionDiagnostics();
   }
 
+  /**
+   * Controls the detection overlay: on/off, mode, and density percent.
+   * Density writes the slider AND the engine so share links and scene
+   * snapshots stay truthful.
+   * @param {object} [options]
+   * @param {boolean} [options.enabled] - false forces OFF; true restores the current density profile.
+   * @param {'sparse'|'balanced'|'dense'|'panoptic'} [options.mode] - Profile (legacy aliases accepted).
+   * @param {number} [options.densityPct] - 0-100 density percent.
+   * @param {'elastic'|'weighted'} [options.allocationStrategy] - Layer-capacity policy.
+   * @param {number} [options.fadePct] - Fade distance as 0-40% of the keyhole radius.
+   * @param {number} [options.outsideOpacityPct] - Opacity beyond the fade distance, 0-100%.
+   * @returns {{ok: boolean, detectionMode?: string, densityPct?: number|null, error?: string}}
+   */
   setDetection({ enabled, mode, densityPct, allocationStrategy, fadePct, outsideOpacityPct } = {}) {
     if (enabled !== undefined && typeof enabled !== 'boolean') {
       return { ok: false, error: `Invalid detection enabled value: ${enabled}`, ...this.getDetectionState() };
@@ -6912,7 +7901,9 @@ export class StyleManager {
       || fadePct != null
       || outsideOpacityPct != null;
     if (hasExplicitVisualChange) {
-
+      // Voice/scripted detection control counts as an explicit user choice, so
+      // neither style presets nor a still-pending shared visual restore can
+      // overwrite it afterward.
       this.shareLinkManager?.claimRestoreLane?.('visual');
       this._detectionUserOverridden = true;
     }
@@ -6949,6 +7940,11 @@ export class StyleManager {
     return { ok: true, ...this.getDetectionState() };
   }
 
+  /**
+   * Switches the basemap stack and reports whether the switch landed.
+   * @param {string} stackId - One of mapStackController.getStacks() ids.
+   * @returns {Promise<{ok: boolean, activeStack?: string, error?: string|null, available?: string[]}>}
+   */
   async setMapStack(stackId) {
     if (!this.mapStackController) {
       return { ok: false, error: 'Map stack controller unavailable' };
@@ -6971,6 +7967,13 @@ export class StyleManager {
     };
   }
 
+  /**
+   * Controls bloom post-processing. Intensity is the UI percent (0-200).
+   * @param {object} [options]
+   * @param {boolean} [options.enabled]
+   * @param {number} [options.intensityPct] - 0-200.
+   * @returns {{ok: boolean, bloom: {enabled: boolean, intensityPct: number|null}}}
+   */
   setBloom({ enabled, intensityPct } = {}) {
     const current = () => ({
       enabled: !!this.bloomEnabled,
@@ -6995,6 +7998,13 @@ export class StyleManager {
     };
   }
 
+  /**
+   * Controls sharpen post-processing. Intensity is the UI percent (0-100).
+   * @param {object} [options]
+   * @param {boolean} [options.enabled]
+   * @param {number} [options.intensityPct] - 0-100.
+   * @returns {{ok: boolean, sharpen: {enabled: boolean, intensityPct: number|null}}}
+   */
   setSharpen({ enabled, intensityPct } = {}) {
     const current = () => ({
       enabled: !!this.sharpenEnabled,
@@ -7023,10 +8033,21 @@ export class StyleManager {
     };
   }
 
+  /** Whether the full-globe celestial overlay is enabled by user preference. */
   get celestialRingEnabled() {
     return !!this.celestialRing?.enabled;
   }
 
+  /**
+   * Controls the celestial ring. The Display button uses `focus=true` when the
+   * ring is disabled or unavailable at the current zoom, turning the control
+   * into a reveal action instead of requiring a separate globe-navigation step.
+   * @param {boolean} enabled
+   * @param {object} [options]
+   * @param {boolean} [options.syncShare=true]
+   * @param {boolean} [options.focus=false]
+   * @returns {{ok:boolean, celestialRing:{enabled:boolean,visible:boolean}, cameraFocused:boolean, error?:string}}
+   */
   setCelestialRingEnabled(enabled, { syncShare = true, focus = false } = {}) {
     const styleSupported = isCelestialRingStyleSupported(this.activeStyle);
     const current = () => ({
@@ -7081,6 +8102,11 @@ export class StyleManager {
     };
   }
 
+  /**
+   * Starts or stops orbiting the active POI.
+   * @param {boolean} [enabled] - Omit to toggle.
+   * @returns {{ok: boolean, orbiting: boolean, error?: string}}
+   */
   setOrbit(enabled) {
     const active = !!this.orbitController?.active;
     if (typeof enabled === 'boolean' && enabled === active) {
@@ -7097,11 +8123,20 @@ export class StyleManager {
     return { ok: true, orbiting: !!this.orbitController?.active };
   }
 
+  /**
+   * Enables/disables clean view (hides all UI chrome).
+   * @param {boolean} [enabled] - Omit to toggle.
+   * @returns {{ok: boolean, cleanView: boolean}}
+   */
   setCleanView(enabled) {
     this.toggleCleanView(enabled);
     return { ok: true, cleanView: document.body.classList.contains('ui-clean-view') };
   }
 
+  /**
+   * Reads global context mode state for voice/state-sync consumers.
+   * @returns {{mode: 'flights'|'space-missions'|null, active: boolean, changing: boolean, entering: 'flights'|'space-missions'|null, snapshotCaptured: boolean}}
+   */
   getContextModeState() {
     return {
       mode: this._contextMode || null,
@@ -7114,6 +8149,20 @@ export class StyleManager {
     };
   }
 
+  /**
+   * Sets global context mode (Contacts / Space Missions / off) for voice.
+   * @param {'contacts'|'space-missions'|'off'|null} mode - Requested context target.
+   * @param {object} [options]
+   * @param {string|Symbol|null} [options.notificationToken]
+   * @param {AbortSignal|null} [options.signal]
+   * @param {Function|null} [options.isCurrent]
+   * @param {boolean} [options.claimVisualAuthority] Whether this request is a
+   *   genuine operator/voice Context intent that should take the visual restore
+   *   lane. Cockpit choreography calls this facade INTERNALLY for its own
+   *   enter/rollback steps; those transitions are not a Context request by the
+   *   operator and must stay inert, so they pass `false`.
+   * @returns {Promise<{ok:boolean, mode:'flights'|'space-missions'|null, active:boolean, action:string, error?:string}>}
+   */
   async setContextMode(mode, {
     notificationToken = null,
     signal = null,
@@ -7135,7 +8184,9 @@ export class StyleManager {
     if (!requestIsCurrent()) return cancellationResult();
     try {
       if (!mode || mode === 'off') {
-
+        // Validated explicit transition — Context owns detection, so take the
+        // visual lane before a delayed shared restore can reclaim it. Internal
+        // Cockpit choreography opts out: it is not an operator Context request.
         if (claimVisualAuthority) this._claimContextVisualAuthority();
         const result = await this._selectContextMode(null, { notificationToken, signal });
         if (result === null || (!requestIsCurrent() && result !== true)) return cancellationResult();
@@ -7162,12 +8213,18 @@ export class StyleManager {
         };
       }
       const priorMode = this._contextMode;
-
+      // Claimed only after the mode enum validates above, so a rejected request
+      // takes no authority and leaves the shared visual state eligible. Internal
+      // Cockpit choreography opts out: it is not an operator Context request.
       if (claimVisualAuthority) this._claimContextVisualAuthority();
       const transitioned = await this._selectContextMode(canonical, { notificationToken, signal });
       if (transitioned === null || (!requestIsCurrent() && transitioned !== true)) return cancellationResult();
       const state = this.getContextModeState();
-
+      // A cross-mode switch tears the prior mode down before it commits, so a
+      // cancelled or failed switch rests on Context OFF. Say that plainly:
+      // reporting a bare "did not complete" while the operator's Context is
+      // gone is the dishonesty this whole path was fixed for. The state fields
+      // below carry the same verdict, so text and state cannot disagree.
       const crossModeSwitchLost = transitioned !== true
         && Boolean(priorMode) && priorMode !== canonical && !state.mode;
       return {
@@ -7176,7 +8233,8 @@ export class StyleManager {
         mode: state.mode,
         ...state,
         ...(transitioned === true ? {} : {
-
+          // Named in the operator's vocabulary, not the internal id: this
+          // string is read by the voice model, which takes 'contacts'.
           error: crossModeSwitchLost
             ? `Switch to ${contextModeWord(canonical)} did not complete — Context is now off`
             : 'Context mode transition did not complete',
@@ -7207,12 +8265,20 @@ export class StyleManager {
     }
   }
 
+  /**
+   * Returns cockpit status for voice/state sync and navigation operations.
+   * @returns {{active:boolean, entryAllowed:boolean, visionMode:string, subject:{id:string,layerId:string}|null, navigation:{canPrevious:boolean,canNext:boolean,canFocus:boolean}|null, awareness?: object}|null}
+   */
   getCockpitState() {
     const snapshot = militaryAwarenessLayer.getContextSnapshot?.();
     const info = this.cockpitView?.readAircraftInfo?.();
     const active = Boolean(this.cockpitView?.active);
     const gateOpen = Boolean(this.cockpitView?.isEntryAllowed?.());
-
+    // "Could Cockpit be ENTERED right now" — so it is false while already
+    // inside, unconditionally. Cockpit takes the entity off
+    // `viewer.trackedEntity` on entry and NEXT puts one back, which made this
+    // flip true/false between calls while `active` stayed true; readers
+    // (including the voice model) read that as a broken half-entered state.
     const entryAllowed = !active && Boolean(
       gateOpen
       && info
@@ -7221,7 +8287,8 @@ export class StyleManager {
     return {
       active,
       entryAllowed,
-
+      // Why entry is unavailable, so a refusal can be explained rather than
+      // guessed at.
       entryBlockedReason: entryAllowed || active
         ? null
         : (!gateOpen
@@ -7265,6 +8332,20 @@ export class StyleManager {
     };
   }
 
+  /**
+   * Point Cockpit entry at a requested contact layer before it enters.
+   *
+   * Reuses the filtered Context navigation NEXT already uses, so "cockpit in
+   * that military helicopter" lands on the same contact "next military
+   * helicopter" would. Cockpit flies aircraft only; vessel and installation
+   * layers are refused by name rather than silently ignored.
+   * @param {object} options Retarget request.
+   * @param {string} options.targetLayer Requested contact layer.
+   * @param {string|null} options.aircraftClass Optional class filter.
+   * @param {{layerId: string}|null} options.currentTarget Current tracker.
+   * @param {{layerId: string}|null} options.selectedTarget Pending selection.
+   * @returns {{ok: boolean, retargeted?: boolean, error?: string}} Outcome.
+   */
   _retargetCockpitEntryLayer({ targetLayer, aircraftClass, currentTarget, selectedTarget }) {
     if (!['flights', 'military'].includes(targetLayer)) {
       return {
@@ -7283,7 +8364,8 @@ export class StyleManager {
       })
       : false;
     if (moved) return { ok: true, retargeted: true };
-
+    // A filter that matched nothing still enters, as long as the layer is
+    // already right — the operator asked for that layer and is on it.
     if (alreadyOnLayer) return { ok: true, retargeted: false };
     const label = targetLayer === 'military' ? 'military' : 'civilian';
     const filtered = aircraftClass ? `${aircraftClass} ` : '';
@@ -7293,6 +8375,17 @@ export class StyleManager {
     };
   }
 
+  /**
+   * Controls cockpit entry/exit and context navigation.
+   * @param {'enter'|'exit'|'next'|'previous'|'status'} action - Cockpit action.
+   * @param {object} [options]
+   * @param {string|Symbol|null} [options.notificationToken]
+   * @param {'flights'|'military'|'ais-live-vessels'|'military-installations'|null} [options.targetLayer]
+   * @param {string|null} [options.aircraftClass]
+   * @param {{layerId:'flights'|'military',id:string}|null} [options.selectedTarget]
+   * @param {{layerId:'flights'|'military',id:string}|null} [options.rollbackTarget]
+   * @returns {{ok:boolean, action:string, error?:string, state?:object}}
+   */
   controlCockpit(action, {
     notificationToken = null,
     targetLayer = null,
@@ -7318,7 +8411,10 @@ export class StyleManager {
       };
     }
     if (normalized === 'enter') {
-
+      // Entry is gated exactly as the manual entry chip is. Attempting it while
+      // the gate is shut produced the half-entered look the operator reported
+      // (a plane anchored under the camera with no cockpit around it), so
+      // refuse with the reason instead of trying.
       if (!this.cockpitView.isEntryAllowed?.()) {
         return {
           ok: false,
@@ -7333,7 +8429,10 @@ export class StyleManager {
       const layerForTarget = (target) => target?.layerId === 'military'
         ? militaryFlightsLayer
         : target?.layerId === 'flights' ? flightsLayer : null;
-
+      // A requested layer retargets BEFORE entry, through the same filtered
+      // navigation NEXT uses. Ignoring it entered on whatever was already
+      // tracked and reported success, so "cockpit in that military helicopter"
+      // silently put the operator in an airliner.
       if (targetLayer) {
         const requested = this._retargetCockpitEntryLayer({
           targetLayer,
@@ -7350,7 +8449,8 @@ export class StyleManager {
           };
         }
         if (requested.retargeted) {
-
+          // The retarget is now the authority; a selection sampled before it
+          // would drag entry back to the wrong layer.
           selectedTarget = null;
           rollbackTarget = rollbackTarget === undefined ? currentTarget : rollbackTarget;
           currentTarget = this.getAircraftTrackingTarget();
@@ -7410,6 +8510,11 @@ export class StyleManager {
     };
   }
 
+  /**
+   * Full control-state snapshot — single source for voice read-back so the
+   * agent confirms from the same state it acted on.
+   * @returns {object} Current style/stack/HUD/detection/post-processing state.
+   */
   getControlState() {
     return {
       style: this.activeStyle || 'normal',
@@ -7434,6 +8539,10 @@ export class StyleManager {
     };
   }
 
+  /**
+   * Captures the current camera position and orientation as a serializable object.
+   * @returns {{lat: number, lon: number, alt: number, heading: number, pitch: number, roll: number}|null}
+   */
   getCameraState() {
     const carto = this.viewer.camera.positionCartographic;
     if (!carto) return null;
@@ -7447,6 +8556,12 @@ export class StyleManager {
     };
   }
 
+  /**
+   * Flies the camera to a previously captured camera state using cubic ease-in-out.
+   * @param {{lat: number, lon: number, alt: number, heading?: number, pitch?: number, roll?: number}} cameraState
+   * @param {number} [duration=2.8] - Flight duration in seconds.
+   * @returns {void}
+   */
   applyCameraState(cameraState, duration = 2.8) {
     if (!cameraState) return;
     this.viewer.camera.flyTo({
@@ -7465,6 +8580,11 @@ export class StyleManager {
     });
   }
 
+  /**
+   * Snapshots the full visual state (active style, bloom, sharpen, HUD, detection,
+   * per-style shader uniform values) for serialization or scene recipe capture.
+   * @returns {object} Serializable visual state object.
+   */
   getVisualState() {
     const styleParams = {};
     for (const [styleName, stage] of Object.entries(this.stages)) {
@@ -7507,6 +8627,22 @@ export class StyleManager {
     };
   }
 
+  /**
+   * Restores a full visual state snapshot, applying style, bloom, sharpen,
+   * HUD, detection, and per-style shader uniforms. Used by scene recipes
+   * and share-link restore. Async so the map-stack switch resolves before
+   * the share state is synced; callers may fire-and-forget.
+   * @param {object} [state={}] - Visual state object (as returned by getVisualState).
+   * @param {object} [options]
+   * @param {(() => boolean)|null} [options.isCurrent] Caller liveness predicate.
+   *   The map-stack switch is this method's ONLY suspension point, and the
+   *   shader-uniform writes come after it — so a caller superseded while that
+   *   switch is in flight would otherwise resume and commit the look of a
+   *   state the operator has already moved past. Scene playback reproduced
+   *   exactly that: a stale shot's uniforms landing on top of the live run.
+   *   Omit it and the method behaves as it always has.
+   * @returns {Promise<boolean>} Whether the state was committed.
+   */
   async applyVisualState(state = {}, { isCurrent = null } = {}) {
     const superseded = () => typeof isCurrent === 'function' && !isCurrent();
     if (superseded()) return false;
@@ -7582,7 +8718,8 @@ export class StyleManager {
     }
 
     if (state.mapStack) {
-
+      // The stack switch is itself a MUTATION, not merely a suspension point,
+      // so it needs a gate on BOTH sides of the await.
       if (superseded()) return false;
       const stackBefore = this.mapStackController?.getActiveId?.() ?? null;
       const genBefore = this.mapStackController?.getSwitchGeneration?.() ?? null;
@@ -7590,9 +8727,17 @@ export class StyleManager {
       await this._setMapStack(state.mapStack, { syncShare: false });
 
       if (superseded()) {
-
+        // Superseded DURING the switch, which the pre-check above cannot catch
+        // and which has already moved the globe. The controller only
+        // invalidates a switch when another setStack() arrives, and a winning
+        // state that omits `mapStack` never issues one — every normalized scene
+        // shot omits it — so this stale globe would simply stand. Put back what
+        // the winner inherited.
         const genAfter = this.mapStackController?.getSwitchGeneration?.() ?? null;
-
+        // _setMapStack issues exactly one setStack(), which advances the
+        // generation once, or not at all when the stack was unavailable and
+        // nothing was mutated. Anything past that is a NEWER switch whose
+        // caller owns the globe now, and reverting would stomp a live intent.
         const globeIsStillOurs = genBefore !== null && genAfter !== null
           && genAfter <= genBefore + 1;
         const landed = this.mapStackController?.getActiveId?.() ?? null;
@@ -7601,7 +8746,7 @@ export class StyleManager {
         }
         return false;
       }
-
+      // Everything below is the uniform commit, already past its own gate.
     }
 
     if (state.styleParams && typeof state.styleParams === 'object') {
@@ -7620,11 +8765,19 @@ export class StyleManager {
     return true;
   }
 
+  /**
+   * Resets the safe-frame overlay to its inactive state on init.
+   * @returns {void}
+   */
   _initRecordingOverlay() {
     if (!this._safeFrameOverlay || !this._safeFrameBox) return;
     this._safeFrameOverlay.classList.remove('active', 'ratio-9-16', 'ratio-16-9');
   }
 
+  /**
+   * Applies recording-friendly post-processing and shader uniform overrides.
+   * @param {object} preset
+   */
   applyCinematicPreset(preset = {}) {
     const bloomInput = typeof preset.bloom === 'object' ? preset.bloom : { intensity: preset.bloom };
     let decodedBloomIntensity = null;
@@ -7681,12 +8834,25 @@ export class StyleManager {
         }
       }
 
+      // Keep slider panel values in sync when updating the active style.
       this._updateSliderPanel(this.activeStyle);
     }
 
     this._syncShareState();
   }
 
+  /**
+   * Enters or exits recording mode. When active, hides UI chrome via a body class,
+   * displays a safe-frame composition overlay (16:9 or 9:16), and switches
+   * the HUD to the specified mode. Exiting restores the HUD mode and layout
+   * variant that were active before recording started.
+   * @param {boolean} enabled - Whether to enable recording mode.
+   * @param {object} [options]
+   * @param {boolean} [options.hidePanels=true] - Hide all panel chrome.
+   * @param {string} [options.hudMode='minimal'] - HUD mode while recording ('off'|'minimal'|'full'|'auto').
+   * @param {string} [options.safeFrame='16:9'] - Aspect ratio for the safe-frame overlay.
+   * @returns {void}
+   */
   setRecordingMode(enabled, options = {}) {
     const { hidePanels = true, hudMode = 'minimal', safeFrame = '16:9' } = options;
     this._recordingMode = !!enabled;
@@ -7701,7 +8867,8 @@ export class StyleManager {
     }
 
     if (this._recordingMode) {
-
+      // Snapshot the user's HUD state once per recording session so exit can
+      // restore it (re-entrant calls must not capture mid-recording state).
       if (!this._preRecordingHudState) {
         this._preRecordingHudState = {
           mode: this.hud.getMode(),
@@ -7733,6 +8900,15 @@ export class StyleManager {
     this._syncShareState();
   }
 
+  // ── Parameter Sliders ─────────────────────────
+
+  /**
+   * Rebuilds the parameter slider panel for the given style's shader uniforms.
+   * Creates a labeled range input for each tunable uniform. Hides the panel
+   * for 'normal' mode which has no shader parameters.
+   * @param {string} styleName - Style name whose uniforms to display.
+   * @returns {void}
+   */
   _updateSliderPanel(styleName, { reveal = false } = {}) {
     this._sliderContainer.innerHTML = '';
     const shader = STYLES[styleName];
@@ -7768,7 +8944,9 @@ export class StyleManager {
         const val = parseFloat(slider.value);
         this.stages[styleName].uniforms[uName] = val;
         valueDisplay.textContent = val.toFixed(uMeta.max <= 1 ? 2 : 1);
-
+        // Uniform writes don't auto-render under the idle governor —
+        // without this the slider visibly does nothing until the next
+        // camera move (browser finding). (perf wave 2)
         governorRequestRender('style-param-slider');
         this._syncShareState();
       });
@@ -7784,6 +8962,7 @@ export class StyleManager {
     if (reveal) this._revealStyleParameters();
   }
 
+  /** Reveal the map-only parameter surface in the standard Display scroll owner. */
   _revealStyleParameters() {
     if (!this._sliderPanel?.classList.contains('active')) return;
     if (this._cockpitDisplayPortalActive) return;
@@ -7799,6 +8978,19 @@ export class StyleManager {
     }));
   }
 
+  // ── Style switching ───────────────────────────
+
+  /**
+   * Switches the active visual style. Handles full lifecycle:
+   * 1. Crossfades the previous shader stage intensity to 0.
+   * 2. Crossfades the new shader stage intensity to 1.
+   * 3. Applies style preset defaults (bloom/sharpen/HUD) if applyPreset is true.
+   * 4. Updates button highlights, style indicator, slider panel, HUD, and detection overlay.
+   * @param {string} styleName - Target style ('normal'|'retro'|'surveillance'|'thermal'|'anime'|'noir'|'snow').
+   * @param {object} [options]
+   * @param {boolean} [options.applyPreset=true] - Whether to apply STYLE_PRESET_DEFAULTS for the new style.
+   * @returns {void}
+   */
   setStyle(styleName, {
     applyPreset = true,
     revealParameters = applyPreset,
@@ -7814,12 +9006,16 @@ export class StyleManager {
     this.activeStyle = styleName;
     document.documentElement.dataset.gevStyle = styleName;
 
+    // The celestial optics treatment belongs to the unfiltered globe only.
+    // Leaving Normal turns it off; returning merely re-enables the control.
     this.setCelestialRingEnabled(false, { syncShare: false, focus: false });
 
+    // Transition out the previous shader style
     if (previousStyle !== 'normal' && this.stages[previousStyle]) {
       this._startTransition(previousStyle, this.stages[previousStyle].uniforms.intensity, 0.0);
     }
 
+    // Transition in the new shader style
     if (styleName !== 'normal' && this.stages[styleName]) {
       this._startTransition(styleName, this.stages[styleName].uniforms.intensity, 1.0);
     }
@@ -7828,19 +9024,24 @@ export class StyleManager {
       this._applyStylePresetDefaults(styleName);
     }
 
+    // Update button UI
     document.querySelectorAll('.style-btn').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.style === styleName);
     });
 
+    // Update style indicator
     const displayNames = { surveillance: 'NVG', thermal: 'FLIR', retro: 'CRT' };
     this._styleIndicator.textContent = displayNames[styleName] || styleName.toUpperCase();
     this._updateStyleMiniStatus(styleName);
 
+    // Update parameter sliders
     this._updateSliderPanel(styleName, { reveal: revealParameters });
 
+    // Notify HUD (color adaptation + auto show/hide)
     this.hud.onStyleChange(styleName);
     this._updateHudButtonState();
 
+    // Sync detection overlay tone to active post-process style
     setDetectionStyle(styleName);
     this._syncIrBoost();
     window.dispatchEvent(new CustomEvent('gev:style-change', {
@@ -7849,10 +9050,21 @@ export class StyleManager {
 
     this._syncCockpitInheritedStyle();
 
+    // Notify share link manager
     this.shareLinkManager.onStyleChange(styleName);
     this._syncShareState();
   }
 
+  // ── Shader transitions ────────────────────────
+
+  /**
+   * Enqueues a smooth intensity transition for a shader stage. The animation
+   * loop interpolates from `fromValue` to `toValue` over TRANSITION_DURATION_MS.
+   * @param {string} styleName - Name of the shader stage to transition.
+   * @param {number} fromValue - Starting intensity (typically current value).
+   * @param {number} toValue - Target intensity (0.0 to fade out, 1.0 to fade in).
+   * @returns {void}
+   */
   _startTransition(styleName, fromValue, toValue) {
     this.transitions.set(styleName, {
       start: performance.now(),
@@ -7862,6 +9074,14 @@ export class StyleManager {
     this._startAnimationLoop();
   }
 
+  /**
+   * Sample the manager's layer set and paint the global loading chip.
+   * Driven by manager events AND by a ticker, because the underlying state
+   * machine is TIME-driven (reveal delay, long-load threshold, terminal
+   * dwell) — see _armLoadingFeedbackTicker.
+   * @param {number} [now] - performance.now() sample.
+   * @returns {void}
+   */
   _updateGlobalLoadingFeedback(now = performance.now()) {
     if (!this._globalLoadingStatus) return;
     const summary = aggregateLayerLoading(this._dataManager?.getAll?.() || []);
@@ -7883,7 +9103,9 @@ export class StyleManager {
         && now >= this._globalStatusNotice.hideAt) {
       this._globalStatusNotice = null;
     }
-
+    // Loading phases and universal notices both have time-driven transitions.
+    // Compute this after arbitration: a queued finite notice starts its dwell
+    // only on its first visible frame, then keeps the ticker alive to expiry.
     const noticeNeedsTicker = Number.isFinite(this._globalStatusNotice?.hideAt);
     if (this._loadingFeedbackState?.phase !== 'idle' || noticeNeedsTicker) {
       this._armLoadingFeedbackTicker();
@@ -7894,27 +9116,41 @@ export class StyleManager {
       return;
     }
     this._globalLoadingStatus.dataset.state = presentation.state;
-
+    // Split-flap the LABEL only ("LOADING LIVE DATA" -> "LOAD COMPLETE").
+    // setSplitFlapText is a no-op when the text is unchanged, which matters
+    // here: this runs on every 60 ms and 500 ms tick. The detail line is the
+    // live layer roster inside an ellipsised, width-capped span — flapping a
+    // list that churns as layers join would be noise, not delight.
     setSplitFlapText(this._globalLoadingLabel, presentation.label);
     this._globalLoadingDetail.textContent = presentation.detail;
   }
 
+  /** Show a message in the universal top-center status banner. */
   _showGlobalStatusNotice(message, options = {}) {
     const now = performance.now();
     this._globalStatusNotice = createGlobalStatusNotice(message, now, options);
     this._updateGlobalLoadingFeedback(now);
   }
 
+  /**
+   * Style animation loop — self-stopping (perf wave 2). Runs only while a
+   * crossfade is in flight or an animated (time-uniform) stage is visible,
+   * holding continuous scene render for exactly that long. Re-armed by
+   * _startTransition and by _setStageIntensity enabling an animated stage.
+   * The traffic sync chip no longer rides this loop — it has its own 500 ms
+   * interval (see _startTrafficChipTicker).
+   */
   _startAnimationLoop() {
-    if (this._animFrameId) return;
+    if (this._animFrameId) return; // already running
     const update = () => {
       const now = performance.now();
       const elapsedSec = (Date.now() - this.startTime) / 1000.0;
 
+      // Update transitions — interpolate each active crossfade
       for (const [styleName, transition] of this.transitions) {
         const elapsed = now - transition.start;
         const t = Math.min(elapsed / TRANSITION_DURATION_MS, 1.0);
-
+        // Ease-in-out quadratic: smooth acceleration then deceleration
         const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
         const value = transition.from + (transition.to - transition.from) * eased;
 
@@ -7926,11 +9162,18 @@ export class StyleManager {
         }
       }
 
+      // Update time uniforms for animated shaders. Zero-intensity stages
+      // are disabled (see _initStages — the scope is now the explicit
+      // scopeMask canvas), so enabled === visible here; only these keep
+      // the loop and its continuous-render hold alive.
       let animatedStageVisible = false;
       for (const [, stage] of this._stageEntries) {
         if (stage.enabled && stage.uniforms.time !== undefined) {
           stage.uniforms.time = elapsedSec;
-
+          // Chain mode keeps zero-intensity stages ENABLED for pass parity —
+          // only a stage that is actually VISIBLE keeps the loop (and the
+          // continuous-render hold) alive, or a settled CRT session would
+          // hold the loop forever via an invisible snow stage.
           if (stage.uniforms.intensity > 0.001) animatedStageVisible = true;
         }
       }
@@ -7940,13 +9183,19 @@ export class StyleManager {
       else releaseContinuousRender('style-anim');
       if (!needed) {
         this._animFrameId = null;
-        return;
+        return; // settled — the next transition/animated stage re-arms us
       }
       this._animFrameId = requestAnimationFrame(update);
     };
     this._animFrameId = requestAnimationFrame(update);
   }
 
+  /**
+   * 500 ms DOM ticker for the traffic sync chip (was per-frame). It also
+   * polls the loading chip as a safety net: a camera-driven layer can flip
+   * its own `stats.loading` without emitting a manager event, and that is
+   * the one loading start the event path cannot see.
+   */
   _startTrafficChipTicker() {
     if (this._trafficChipTicker) return;
     this._trafficChipTicker = setInterval(() => {
@@ -7956,8 +9205,26 @@ export class StyleManager {
     }, 500);
   }
 
+  /**
+   * Self-stopping 60 ms ticker for the global loading chip.
+   *
+   * The chip used to ride the style rAF loop, which perf wave 2 made
+   * self-stopping — leaving the chip frozen mid-state whenever no crossfade
+   * or animated shader was running (it would never reveal, never cross the
+   * long-load threshold, and never dwell out). Its reducer
+   * (src/loadingFeedback.js) is time-driven, so it needs real ticks; it is
+   * also pure DOM, so it takes NO governor hold and requests no render.
+   * Armed by _updateGlobalLoadingFeedback whenever loading leaves idle or a
+   * universal notice begins, and stops once both have settled.
+   * (rebase 2026-08-16: main's loading chip vs wave 2's stopped loop)
+   * @returns {void}
+   */
   _armLoadingFeedbackTicker() {
-
+    // Never arm behind a hidden tab: the reducer cannot usefully advance a
+    // chip nobody can see, and the old `return` INSIDE the interval left the
+    // 60ms timer scheduled for the entire hidden period (a batch completing
+    // while hidden could never clear it — the idle check sat behind the
+    // hidden guard). visibilitychange resamples and re-arms on return.
     if (this._loadingFeedbackTicker || document.hidden) return;
     this._loadingFeedbackTicker = setInterval(() => {
       if (document.hidden) {
@@ -7974,15 +9241,25 @@ export class StyleManager {
     }, 60);
   }
 
+  /** Stop the loading-chip ticker if it is running. Idempotent. */
   _stopLoadingFeedbackTicker() {
     if (!this._loadingFeedbackTicker) return;
     clearInterval(this._loadingFeedbackTicker);
     this._loadingFeedbackTicker = null;
   }
 
+  // ── Location Bar ─────────────────────────────
+
+  /**
+   * Initializes the location bar: renders city pills from CITY_POIS, sets up
+   * QWERTY keyboard navigation for POI selection, wires the search toggle
+   * and geocoding search input.
+   * @returns {void}
+   */
   _initLocationBar() {
     const QWERTY_KEYS = ['Q', 'W', 'E', 'R', 'T'];
 
+    // Render city pills (no submenu wrappers — POI row is separate)
     for (const [cityId, city] of Object.entries(CITY_POIS)) {
       const pill = document.createElement('button');
       pill.className = 'location-pill';
@@ -7992,9 +9269,11 @@ export class StyleManager {
       this._locationPills.appendChild(pill);
     }
 
+    // QWERTY keyboard navigation for POIs
     this._poiKeydownHandler = (e) => {
       if (!this._expandedCityId) return;
-
+      // Bail while a form control is focused so POI hotkeys don't fire from a
+      // <select> dropdown's type-ahead or while typing in a field (M9).
       const isFormControl = e.target?.matches?.('select, input, textarea')
         || e.target === this._locationSearch;
       if (isFormControl) return;
@@ -8009,6 +9288,7 @@ export class StyleManager {
     };
     document.addEventListener('keydown', this._poiKeydownHandler);
 
+    // Search toggle (expand/collapse)
     this._searchToggle.addEventListener('click', () => {
       this._locationSearch.classList.toggle('expanded');
       if (this._locationSearch.classList.contains('expanded')) {
@@ -8016,6 +9296,7 @@ export class StyleManager {
       }
     });
 
+    // Search submit on Enter
     this._locationSearch.addEventListener('keydown', async (e) => {
       if (e.key === 'Enter') {
         const query = this._locationSearch.value.trim();
@@ -8034,9 +9315,16 @@ export class StyleManager {
           });
           if (this._disposed || generation !== this._navigationGeneration) return;
           if (destination?.cancelled) {
-
+            // Authority changed while the lookup was resolving; remain inert.
           } else if (destination) {
-
+            // The ACTIVE STYLE indicator reports the STYLE and nothing else.
+            // Writing the searched city here made the top-right corner read
+            // "ACTIVE STYLE / TOKYO"; where the camera is belongs to the
+            // LOCATION panel's own readout, which is updated below.
+            //
+            // Set before _setActiveLocation(null) so its own mini-status
+            // refresh already sees the destination — the readout never blinks
+            // through "Location: --" on the way to the searched place.
             this._searchedLocationLabel = destination.label || query;
             this._setActiveLocation(null);
             this._currentPoi = null;
@@ -8056,12 +9344,23 @@ export class StyleManager {
     });
   }
 
+  /**
+   * Signals the start of an inter-city world jump: notifies the traffic layer
+   * to pause tile fetching and suspends detection overlays to prevent stale
+   * rendering during the flight.
+   * @returns {void}
+   */
   _beginWorldJumpTransition() {
     clearTimeout(this._trafficTransitionTimer);
     trafficLayer.beginWorldJump?.();
     suspendDetection('intercity');
   }
 
+  /**
+   * Signals the end of an inter-city world jump: resumes traffic tile fetching,
+   * resumes detection overlays, and forces a traffic sync chip update.
+   * @returns {void}
+   */
   _endWorldJumpTransition() {
     clearTimeout(this._trafficTransitionTimer);
     trafficLayer.endWorldJump?.();
@@ -8069,6 +9368,15 @@ export class StyleManager {
     this._updateTrafficSyncChip(true);
   }
 
+  /**
+   * Wraps a fly-to action with world-jump transition hooks when the target
+   * city differs from the current one. Applies begin/end transition signals
+   * with a 5.2s safety timeout to guarantee cleanup if the flight callback
+   * never fires onComplete.
+   * @param {boolean} cityChanged - Whether the destination is in a different city.
+   * @param {function} flyAction - Callback receiving `{onStart, onComplete}` hooks; should return a result with targetPosition.
+   * @returns {*} Return value from flyAction.
+   */
   _flyWithTransition(cityChanged, flyAction) {
     return this._runExplicitNavigation('location', () => {
       if (!cityChanged) return flyAction({});
@@ -8087,15 +9395,28 @@ export class StyleManager {
     });
   }
 
+  /**
+   * Release camera ownership when a resolved Location destination starts.
+   * Contact mode and its selected subject remain intact so FOCUS can return to
+   * that subject after the user finishes inspecting the destination.
+   * @returns {boolean} Whether a Contact subject remains selected.
+   */
   beginLocationNavigation() {
     this._stampNavigation();
     this.cockpitView?.exit({ restoreTracking: false });
     return this._releaseFollowCamera({ preserveVesselSelection: false });
   }
 
+  /**
+   * Handles a city pill click: toggles POI row collapse if same city,
+   * otherwise expands the POI row, flies to the city's first POI, and
+   * tracks the target position for orbit mode.
+   * @param {string} cityId - Identifier of the clicked city.
+   * @returns {void}
+   */
   _onCityPillClick(cityId) {
     if (this._expandedCityId === cityId) {
-
+      // Same city clicked again — toggle collapse
       this._collapsePOIRow();
       return;
     }
@@ -8108,6 +9429,7 @@ export class StyleManager {
     this._activePoiIndex = 0;
     this._updatePoiHighlight();
 
+    // Track current target + POI for orbit
     if (result) {
       this._currentTarget = result.targetPosition;
       this._currentPoi = CITY_POIS[cityId].pois[0];
@@ -8115,6 +9437,13 @@ export class StyleManager {
     this._updateLocationMiniStatus();
   }
 
+  /**
+   * Handles a POI pill click: stops orbit, flies to the POI, highlights it,
+   * and saves the target position for future orbit activation.
+   * @param {string} cityId - Parent city identifier.
+   * @param {number} poiIndex - Index of the POI within the city's pois array.
+   * @returns {void}
+   */
   _onPoiClick(cityId, poiIndex) {
     const isCityChanged = this._activeLocationId && this._activeLocationId !== cityId;
     const result = this._flyWithTransition(!!isCityChanged, (hooks) => flyToPOI(this.viewer, cityId, poiIndex, hooks));
@@ -8123,6 +9452,7 @@ export class StyleManager {
     this._activePoiIndex = poiIndex;
     this._updatePoiHighlight();
 
+    // Track current target + POI for orbit
     if (result) {
       this._currentTarget = result.targetPosition;
       this._currentPoi = CITY_POIS[cityId].pois[poiIndex];
@@ -8130,6 +9460,12 @@ export class StyleManager {
     this._updateLocationMiniStatus();
   }
 
+  /**
+   * Builds and shows the POI pill row for a city. Each pill displays a
+   * QWERTY keyboard shortcut key and the POI name.
+   * @param {string} cityId - City whose POIs to render.
+   * @returns {void}
+   */
   _expandPOIRow(cityId) {
     const QWERTY_KEYS = ['Q', 'W', 'E', 'R', 'T'];
     const city = CITY_POIS[cityId];
@@ -8137,6 +9473,7 @@ export class StyleManager {
 
     this._expandedCityId = cityId;
 
+    // Build POI pill buttons
     this._poiRow.innerHTML = '';
     city.pois.forEach((poi, idx) => {
       const pill = document.createElement('button');
@@ -8147,12 +9484,17 @@ export class StyleManager {
       this._poiRow.appendChild(pill);
     });
 
+    // Animate expansion
     requestAnimationFrame(() => {
       this._poiRow.classList.add('expanded');
       this._locationBarDivider.classList.add('visible');
     });
   }
 
+  /**
+   * Hides the POI pill row and clears the expanded city state.
+   * @returns {void}
+   */
   _collapsePOIRow() {
     this._expandedCityId = null;
     this._activePoiIndex = null;
@@ -8160,21 +9502,38 @@ export class StyleManager {
     this._locationBarDivider.classList.remove('visible');
   }
 
+  /**
+   * Highlights the active POI pill and removes highlight from all others.
+   * @returns {void}
+   */
   _updatePoiHighlight() {
     this._poiRow.querySelectorAll('.poi-pill').forEach(pill => {
       pill.classList.toggle('active', parseInt(pill.dataset.poiIndex) === this._activePoiIndex);
     });
   }
 
+  /**
+   * Forget the last free-text search destination and repaint the LOCATION
+   * readout. Public so camera owners that fly on their own — scene playback
+   * most of all — can invalidate it without reaching into private state.
+   * @returns {void}
+   */
   clearSearchedLocation() {
     if (this._searchedLocationLabel === null) return;
     this._searchedLocationLabel = null;
     this._updateLocationMiniStatus();
   }
 
+  /**
+   * Sets the active city location, highlights its pill, and updates the mini-status readout.
+   * @param {string|null} locationId - City identifier, or null to clear.
+   * @returns {void}
+   */
   _setActiveLocation(locationId) {
     this._activeLocationId = locationId;
-
+    // A preset city is now what the camera is framed on, so any earlier
+    // free-text destination has been superseded. Clearing only on a real id
+    // leaves the search path's own _setActiveLocation(null) untouched.
     if (locationId) this._searchedLocationLabel = null;
     this._locationPills.querySelectorAll('.location-pill').forEach(pill => {
       pill.classList.toggle('active', pill.dataset.locationId === locationId);
@@ -8182,6 +9541,11 @@ export class StyleManager {
     this._updateLocationMiniStatus();
   }
 
+  /**
+   * Updates the collapsed mini-status readout with the current destination:
+   * a preset city + POI/landmark, or the last free-text geocode search.
+   * @returns {void}
+   */
   _updateLocationMiniStatus() {
     if (!this._locationMiniCity || !this._locationMiniPoi) return;
     const lines = locationMiniStatus({
@@ -8193,19 +9557,35 @@ export class StyleManager {
     this._locationMiniPoi.textContent = lines.poi;
   }
 
+  /**
+   * Updates the collapsed mini-status readout with the active style label.
+   * @param {string} [styleName=this.activeStyle] - Style name to display.
+   * @returns {void}
+   */
   _updateStyleMiniStatus(styleName = this.activeStyle) {
     if (!this._styleMiniValue) return;
     this._styleMiniValue.textContent = STYLE_STATUS_LABELS[styleName] || String(styleName || 'normal').toUpperCase();
   }
 
-  _initOrbit() {
+  // ── Orbit Mode ──────────────────────────────
 
+  /**
+   * Creates the orbit mode indicator DOM element and appends it to the body.
+   * @returns {void}
+   */
+  _initOrbit() {
+    // Create orbit indicator element
     this._orbitIndicator = document.createElement('div');
     this._orbitIndicator.id = 'orbit-indicator';
     this._orbitIndicator.innerHTML = '<span class="orbit-icon">&#x21BB;</span> ORBIT';
     document.body.appendChild(this._orbitIndicator);
   }
 
+  /**
+   * Toggles the orbit controller around the current POI target. Shows a toast
+   * if no target position has been set (user must fly to a POI first).
+   * @returns {void}
+   */
   _toggleOrbit() {
     if (!this._currentTarget) {
       this._showToast('Fly to a POI first');
@@ -8220,6 +9600,10 @@ export class StyleManager {
     this._orbitIndicator.classList.toggle('active', isActive);
   }
 
+  /**
+   * Stops orbit mode if active and hides the orbit indicator.
+   * @returns {void}
+   */
   _stopOrbit() {
     if (this.orbitController.active) {
       this.orbitController.stop();
@@ -8227,6 +9611,7 @@ export class StyleManager {
     }
   }
 
+  /** Wire the persistent reset control to the same route used by voice. */
   _initResetGlobeButton() {
     this._globeResetHandler = () => { this.resetToGlobeView(); };
     for (const button of [this._resetGlobeBtn, this._cockpitResetGlobeBtn]) {
@@ -8234,12 +9619,19 @@ export class StyleManager {
     }
   }
 
+  /** Wire the top-center action that clears only manager-owned data layers. */
   _initClearSelectedLayersButton() {
     if (!this._clearSelectedLayersBtn) return;
     this._clearSelectedLayersHandler = () => { void this.clearSelectedLayers(); };
     this._clearSelectedLayersBtn.addEventListener('click', this._clearSelectedLayersHandler);
   }
 
+  /**
+   * Clear every selected data layer without resetting visual, map, HUD, or
+   * camera state. A layer may still release camera work it owns as part of its
+   * established disable lifecycle.
+   * @returns {Promise<object>} Aggregate manager lifecycle truth for the batch.
+   */
   clearSelectedLayers() {
     if (this._clearSelectedLayersPromise) return this._clearSelectedLayersPromise;
     if (!this._dataManager?.clearSelectedLayers) {
@@ -8305,6 +9697,11 @@ export class StyleManager {
     return operation;
   }
 
+  /**
+   * Release every camera owner and return to the canonical full-globe frame.
+   * Repeated requests adopt the in-flight reset rather than cancelling it.
+   * @returns {Promise<object>} Canonical reset result shared with voice.
+   */
   resetToGlobeView() {
     if (this._globeResetPromise) return this._globeResetPromise;
     this._stampNavigation();
@@ -8314,13 +9711,13 @@ export class StyleManager {
     try {
       militaryAwarenessLayer.releaseCameraOwnership?.({ origin: 'tool' });
     } catch {
-
-      try { flightsLayer.stopTracking?.({ origin: 'tool' }); } catch {                           }
-      try { militaryFlightsLayer.stopTracking?.({ origin: 'tool' }); } catch {                           }
-      try { aisLiveVesselsLayer.clearSelection?.(); } catch {                           }
+      // Keep reset available if Context has not initialized completely.
+      try { flightsLayer.stopTracking?.({ origin: 'tool' }); } catch { /* best-effort release */ }
+      try { militaryFlightsLayer.stopTracking?.({ origin: 'tool' }); } catch { /* best-effort release */ }
+      try { aisLiveVesselsLayer.clearSelection?.(); } catch { /* best-effort release */ }
     }
-    try { satellitesLayer.stopTracking?.({ origin: 'tool' }); } catch {                           }
-    try { rocketLaunchesLayer.releaseCameraOwnership?.(); } catch {                           }
+    try { satellitesLayer.stopTracking?.({ origin: 'tool' }); } catch { /* best-effort release */ }
+    try { rocketLaunchesLayer.releaseCameraOwnership?.(); } catch { /* best-effort release */ }
     this.viewer.trackedEntity = undefined;
     this.viewer.camera.cancelFlight();
     this.viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
@@ -8366,6 +9763,12 @@ export class StyleManager {
     return resetPromise;
   }
 
+  // ── Share Button ─────────────────────────────
+
+  /**
+   * Wires the share button click to copy the current share link to the clipboard.
+   * @returns {void}
+   */
   _initShareButton() {
     this._shareBtn.addEventListener('click', async () => {
       const success = await this.shareLinkManager.copyLink();
@@ -8373,6 +9776,11 @@ export class StyleManager {
     });
   }
 
+  /**
+   * Displays a temporary toast notification for 2 seconds.
+   * @param {string} message - Text to show in the toast.
+   * @returns {void}
+   */
   _showToast(message) {
     this._toast.textContent = message;
     this._toast.classList.add('visible');
@@ -8382,6 +9790,24 @@ export class StyleManager {
     }, 2000);
   }
 
+  // ── HUD Toggle ───────────────────────────────
+
+  /**
+   * Wires the HUD toggle button, initializes the default HUD variant to 'tactical',
+   * and sets up the detection mode cycle button.
+   * @returns {void}
+   */
+  /**
+   * Wires the DISPLAY-rail "3D" toggle to the flights layer's `models3d` param.
+   * ON by default in `proximity` mode (owner directive 2026-08-22): the fleet
+   * renders as 3D glTF models once the camera is zoomed in past the layer's
+   * altitude ceiling, and only the nearest MODEL_MAX in view are admitted, so
+   * the default costs nothing at globe scale. `all` is the deliberate opt-in;
+   * turning the toggle off returns the fleet to flat billboards. The TRACKED
+   * contact is independent of this toggle (see trackedModelRegime.js).
+   * @returns {void}
+   */
+  /** One 3D toggle drives BOTH aircraft layers (commercial + military) so all planes flip together. */
   _setModels3dParams(params, { origin = 'user' } = {}) {
     this._dataManager?.setLayerParams('flights', params, { origin });
     this._dataManager?.setLayerParams('military', params, { origin });
@@ -8405,7 +9831,7 @@ export class StyleManager {
 
   _initModels3dToggle() {
     if (!this._models3dBtn) return;
-
+    // The Proximity/All mode row is revealed only while 3D is on (mirrors the DETECT slider row).
     const syncModeRow = () => {
       if (this._models3dModeRow) this._models3dModeRow.classList.toggle('visible', this._models3dEnabled);
       this._layoutRightPanels();
@@ -8446,7 +9872,11 @@ export class StyleManager {
 
   _syncModels3dButtonState() {
     this._models3dBtn?.classList.toggle('active', this._models3dEnabled);
-
+    // The lit/dark state is a colour to a sighted operator and nothing at all to
+    // a screen reader without this. It matters more now that the button ships
+    // ACTIVE from markup (default-on, 2026-08-22): the very first thing assistive
+    // tech reported was an unpressed-looking control over an armed layer.
+    // Mirrors #scope-toggle, which has always carried aria-pressed.
     this._models3dBtn?.setAttribute('aria-pressed', String(this._models3dEnabled));
   }
 
@@ -8465,6 +9895,7 @@ export class StyleManager {
     this.hud.setMode('on');
     this._updateHudButtonState();
 
+    // Detection toggle button
     this._detectionBtn.addEventListener('click', () => {
       this.shareLinkManager?.claimRestoreLane?.('visual');
       this._detectionUserOverridden = true;
@@ -8478,6 +9909,12 @@ export class StyleManager {
     this._initCockpitDisplayPortal();
   }
 
+  /**
+   * Reuses the production Display controls inside Cockpit without cloning
+   * stateful inputs or event listeners. Comment anchors preserve each group's
+   * exact home in the standard Display panel for exit and teardown.
+   * @returns {void}
+   */
   _initCockpitDisplayPortal() {
     const definitions = [
       ['hud', this._hudBtn?.closest('.pp-toggle-group')],
@@ -8515,6 +9952,12 @@ export class StyleManager {
     this._setCockpitDisplayPortalActive(document.body.classList.contains('cockpit-mode'));
   }
 
+  /**
+   * Moves the shared HUD, Detection, Parameters, and 3D controls into or out
+   * of Cockpit.
+   * @param {boolean} active Whether Cockpit owns the Display control groups.
+   * @returns {void}
+   */
   _setCockpitDisplayPortalActive(active) {
     const nextActive = active === true;
     if (this._cockpitDisplayPortalActive === nextActive) return;
@@ -8540,7 +9983,9 @@ export class StyleManager {
         this._ppToggles.scrollTop = this._standardDisplayScrollTop;
       }
       focusedElement?.focus?.({ preventScroll: true });
-
+      // Portal movement can trigger one more adaptive-layout/clamp pass after
+      // the first frame. Reapply the owning surface's saved position once the
+      // new layout has fully settled.
       requestAnimationFrame(() => {
         if (nextActive && this._cockpitDisplayPanel) {
           this._cockpitDisplayPanel.scrollTop = this._cockpitDisplayScrollTop;
@@ -8557,6 +10002,11 @@ export class StyleManager {
     this.cockpitView?.scheduleContextLayout();
   }
 
+  /**
+   * Syncs the HUD toggle button active class and HUD layout row visibility
+   * with the current HUD visible state.
+   * @returns {void}
+   */
   _updateHudButtonState() {
     this._hudBtn.classList.toggle('active', this.hud.visible);
     if (this._hudLayoutRow) {
@@ -8565,6 +10015,13 @@ export class StyleManager {
     this._scheduleAdaptivePanelLayout({ settle: true });
   }
 
+  /**
+   * Updates the detection toggle button label and CSS classes to reflect
+   * the current density-derived profile. Also toggles the density and
+   * allocation controls together.
+   * @param {string} modeLabel - Current detection mode label.
+   * @returns {void}
+   */
   _updateDetectionButton(modeLabel) {
     const btn = this._detectionBtn;
     const enabled = modeLabel !== 'OFF';
@@ -8601,10 +10058,21 @@ export class StyleManager {
     this._layoutRightPanels();
   }
 
+  /**
+   * Positions the parameter slider panel directly below the right-rail toggle
+   * panel, right-aligned to it. Clamps to viewport bounds to prevent overflow.
+   * Runs inside a rAF to batch with other layout reads.
+   * @returns {void}
+   */
   _layoutRightPanels() {
     this._scheduleRightPanelLayout();
   }
 
+  /**
+   * Recalculates the CCTV panel max-height based on its current top position
+   * and the window height, enabling internal scroll without viewport overflow.
+   * @returns {void}
+   */
   _syncCctvPanelViewport() {
     if (!this._cctvPanel) return;
     const inner = this._cctvPanel.querySelector('.cctv-panel-inner');
@@ -8624,10 +10092,12 @@ export class StyleManager {
     });
   }
 
+  /** Whether a share link was used to load the page */
   get hasShareState() {
     return !!this._hasShareState;
   }
 
+  /** Terminal result for the complete initial share restoration. */
   get initialRestorePromise() {
     return this._initialShareRestorePromise || Promise.resolve({ status: 'not-requested' });
   }
@@ -8640,6 +10110,12 @@ export class StyleManager {
     window.dispatchEvent(new CustomEvent('gev:initial-share-restore-settled', { detail: result }));
   }
 
+  /**
+   * Tear down the StyleManager — cancel animation loop, clear intervals,
+   * and release resources. Call this before discarding the instance to
+   * prevent leaked rAF loops and event listeners.
+   * @returns {Promise<void>} Resolves after focused-session state restoration.
+   */
   async dispose() {
     if (this._disposed) return;
     this._shareTrackingNoticeGeneration += 1;
@@ -8647,7 +10123,7 @@ export class StyleManager {
     this._globalStatusNotice = null;
     if (this._globalLoadingStatus) this._globalLoadingStatus.hidden = true;
     this._disposed = true;
-
+    // Revoke persistence/hash authority before teardown can emit manager changes.
     this._layerStateCoordinator?.destroy();
     this._layerStateCoordinator = null;
     this._layerStateRestorePromise = null;
@@ -8672,10 +10148,15 @@ export class StyleManager {
       window.removeEventListener('gev:map-stack-changed', this._mapStackChangeHandler);
       this._mapStackChangeHandler = null;
     }
-
+    // Invalidate any in-flight Context transaction the same way a newer request
+    // would. Without this, a reinstatement already past its awaits could
+    // re-enable a mode's entry layer and republish `_contextMode` while the
+    // rest of teardown is tearing those very layers down.
     this._contextModeGeneration += 1;
     this._stampNavigation();
-
+    // Close camera-entry seams synchronously. Context restoration may await
+    // layer work, so leaving these listeners attached until afterward lets a
+    // focus event release tracking or start a flight during teardown.
     this._removeCctvRequestFocusListener?.();
     this._removeCctvRequestFocusListener = null;
     this._cctvRequestFocusHandler = null;
@@ -8689,7 +10170,9 @@ export class StyleManager {
     this._contextModeChanging = true;
     this._contextMode = null;
     await this._restoreContextSession();
-
+    // IR boost teardown BEFORE detaching the data manager: restore fog and
+    // un-boost both aircraft layers so a surviving viewer or replacement
+    // manager doesn't inherit sensor state (review P2, 2026-08-16).
     if (this._irBoostActive) {
       if (this._irFogWasEnabled != null && this.viewer?.scene?.fog) {
         this.viewer.scene.fog.enabled = this._irFogWasEnabled;
@@ -8751,7 +10234,8 @@ export class StyleManager {
       document.removeEventListener('keydown', this._poiKeydownHandler);
       this._poiKeydownHandler = null;
     }
-
+    // Cancel the rAF animation loop and release its governor hold; also stop
+    // the traffic-chip ticker the loop no longer carries. (perf wave 2 fix)
     if (this._animFrameId) {
       cancelAnimationFrame(this._animFrameId);
       this._animFrameId = null;
@@ -8820,7 +10304,7 @@ export class StyleManager {
     destroyTrackedReadout();
     destroyDetection();
     destroyWorldOverlay();
-
+    // Clear transitions
     this.transitions.clear();
   }
 }

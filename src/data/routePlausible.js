@@ -34,6 +34,15 @@ const LOW_ALT_M = 3700;
 const VERT_TREND_MPS = 2;
 const LOCAL_AIRPORT_KM = 150;
 
+/**
+ * @param {object} p
+ * @param {number} p.latDeg / p.lonDeg — plane's current position
+ * @param {number|null} [p.altitudeM]
+ * @param {number|null} [p.verticalRateMps] — positive = climbing
+ * @param {{lat:number|null, lon:number|null}|null} [p.origin]
+ * @param {{lat:number|null, lon:number|null}|null} [p.destination]
+ * @returns {boolean} false ONLY when the route is confidently wrong.
+ */
 export function routePlausible({ latDeg, lonDeg, altitudeM = null, verticalRateMps = null, origin = null, destination = null }) {
   const haveO = Number.isFinite(origin?.lat) && Number.isFinite(origin?.lon);
   const haveD = Number.isFinite(destination?.lat) && Number.isFinite(destination?.lon);

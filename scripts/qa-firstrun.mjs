@@ -100,6 +100,11 @@ const appState = (page) => page.evaluate(() => {
   };
 });
 
+/**
+ * Start recording every state the GLOBAL loading chip passes through. The chip
+ * is transient — sampling it once after a mission would miss a failure banner
+ * that flashed and cleared — so this watches it continuously instead.
+ */
 async function watchLoadingChip(page) {
   await page.evaluate(() => {
     window.__chipSeen = [];
@@ -514,6 +519,22 @@ async function main() {
     record('ENVIRONMENTAL reaches the full-earth camera', state.heightKm !== null && state.heightKm > 12000,
       `${state.heightKm} km`);
 
+    /*
+     * The tile optimizes for the FULLY CONFIGURED app, so the assertion splits
+     * on what this server actually has rather than pretending one answer fits
+     * both. The branch is reported, so a green run always says which one it was.
+     *
+     *   KEYED   — both datasets must actually arrive, and a failure banner in
+     *             that state is a real defect, so the chip IS asserted.
+     *   KEYLESS — only the LAYER ROW is asserted: FIRMS reports KEY REQUIRED,
+     *             which is the honest surface a keyless visitor is judged on.
+     *             The GLOBAL chip is deliberately NOT asserted in either
+     *             direction here: it has no key-required terminal state and
+     *             folds that row into a misleading LOAD FAILED. That
+     *             aggregation is a defect in the shared state machine
+     *             (`src/loadingFeedback.js`), LEDGERED post-launch — it is not
+     *             a desirable outcome and not this tile's contract.
+     */
     const keyless = state.firmsError === 'KEY REQUIRED';
     console.log(`  \x1b[2m   FIRMS key state: ${keyless ? 'KEYLESS' : 'KEYED'} `
       + `(row="${state.firmsError ?? 'none'}", count=${state.firmsCount})\x1b[0m`);

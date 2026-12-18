@@ -2,6 +2,15 @@ import * as Cesium from 'cesium';
 import { governorRequestRender } from './renderGovernor.js';
 import { keySetupRequirement } from './keySetupCore.mjs';
 
+/**
+ * Why Google 3D is unavailable, phrased so the tooltip and toast recommend the
+ * RIGHT fix. With no credentials the fix is a key (or the ion route); with a
+ * key or ion token configured, the tileset failed for another reason —
+ * restrictions, quota, an EEA-billed key, or the network — and telling the
+ * user to add a key they already added is the wrong advice.
+ * @param {boolean} hasCredentials
+ * @returns {string}
+ */
 export function photorealUnavailableReason(hasCredentials) {
   if (hasCredentials) return 'Google 3D tiles unavailable — check the key\'s API restrictions, quota, or network';
   return `${keySetupRequirement('google-maps')} — or a Cesium ion token for the ion-hosted route`;
@@ -57,6 +66,8 @@ const ESRI_IMAGERY_CREDIT =
 const ESRI_ATTRIBUTION_HTML =
   '<a href="https://www.esri.com" target="_blank" rel="noopener">Powered by Esri</a>';
 
+// Keyless global ellipsoidal terrain (Re:Earth Terrain / Mapterhorn, CC BY 4.0,
+
 const REEARTH_TERRAIN_URL = 'https://terrain.reearth.land/cesium-mesh/ellipsoid';
 
 export class MapStackController {
@@ -104,6 +115,12 @@ export class MapStackController {
     });
   }
 
+  /**
+   * Human-readable reason a stack can't be activated. Shared by `getStacks()`
+   * and `setStack()` so the tooltip and the toast never drift apart.
+   * @param {object} stack - Stack descriptor.
+   * @returns {string}
+   */
   _unavailableReason(stack) {
     if (stack?.requiresIon) return keySetupRequirement('cesium-ion');
     if (stack?.kind === 'photoreal') return photorealUnavailableReason(this._hasPhotorealCredentials());
@@ -123,6 +140,16 @@ export class MapStackController {
     return this._activeId;
   }
 
+  /**
+   * Monotonic id of the most recently STARTED switch.
+   *
+   * A switch is only superseded by another `setStack()` — nothing else moves
+   * this number — so a caller that must know whether the globe it is looking
+   * at is still the one IT asked for can compare this across its own await.
+   * Unchanged (or advanced by exactly its own call) means no newer switch has
+   * claimed the globe.
+   * @returns {number}
+   */
   getSwitchGeneration() {
     return this._switchGen;
   }
@@ -326,6 +353,25 @@ export class MapStackController {
     this._activeImageryProvider = null;
   }
 
+  /**
+   * Sets the scene's terrain provider for the current globe stack.
+   *
+   * `enabled` selects Cesium World Terrain (ion token present — regime B,
+   * unchanged). Disabled/keyless (regime C: OSM or any globe stack without an
+   * ion token) now tries the keyless Re:Earth ellipsoidal terrain instead of
+   * the flat `EllipsoidTerrainProvider`, falling back to the flat provider
+   * (today's behavior) if construction fails — no worse than before this fix.
+   *
+   * `CesiumTerrainProvider.fromUrl()` is async (fetches `layer.json`), so this
+   * method is async-safe: `gen` is the caller's switch generation (from
+   * `setStack`'s `_switchGen`, threaded through `_activatePhotoreal` /
+   * `_activateGlobeStack`, mirroring the M7 pattern in `_activateGlobeStack`
+   * for imagery providers). If a newer switch starts while the Re:Earth
+   * fetch is in flight, this call's result is discarded instead of
+   * clobbering the newer switch's terrain.
+   * @param {boolean} enabled
+   * @param {number} [gen] — switch generation this call belongs to
+   */
   async _setWorldTerrainEnabled(enabled, gen) {
     const targetMode = enabled ? 'world' : 'keyless';
     if (targetMode === this._terrainMode) return;
@@ -342,6 +388,13 @@ export class MapStackController {
     this._terrainMode = targetMode;
   }
 
+  /**
+   * Resolves (and caches) the keyless terrain provider for globe stacks
+   * without an ion token: Re:Earth ellipsoidal quantized-mesh terrain, or
+   * `EllipsoidTerrainProvider` (flat — current/prior behavior) if the
+   * Re:Earth endpoint can't be constructed. Never throws.
+   * @returns {Promise<Cesium.TerrainProvider>}
+   */
   async _getKeylessTerrainProvider() {
     if (this._reearthTerrainProvider) return this._reearthTerrainProvider;
     try {

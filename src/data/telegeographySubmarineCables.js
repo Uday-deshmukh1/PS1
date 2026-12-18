@@ -49,6 +49,13 @@ const DEFAULT_OVERLAY_HOST = Object.freeze({
 
 export default createTeleGeographySubmarineCableLayer();
 
+/**
+ * Select the nearest visible cable references without exceeding the bounded
+ * cohort cap the shared host is offered.
+ * @param {object[]} records Records annotated with `visible` and `distanceM`.
+ * @param {number} [limit]
+ * @returns {object[]}
+ */
 export function selectCableReferenceLabelWinners(
   records,
   limit = CABLE_REFERENCE_LABEL_WINNER_CAP,
@@ -68,11 +75,28 @@ export function selectCableReferenceLabelWinners(
     .slice(0, cap);
 }
 
+/**
+ * Distance-derived arbiter priority. Quantized to 50 km buckets so a slowly
+ * moving camera does not reshuffle equal-rank labels on every sweep; nearer
+ * references still win collisions, matching the shipped nearest-first feel.
+ * @param {number} distanceM
+ * @returns {number}
+ */
 export function cableReferencePriority(distanceM) {
   const distance = Number.isFinite(distanceM) ? Math.max(0, distanceM) : CABLE_REFERENCE_LABEL_MAX_DISTANCE_M;
   return 1000 - Math.round(distance / 50000);
 }
 
+/**
+ * Build one shared-host ambient label for a cable or landing-point reference.
+ * The entry stays attached to the record's mutable stem-tip Cartesian and is
+ * created once per record; only `priority` is refreshed per sweep.
+ * `interactive: false` follows the infrastructure precedent — the depth-tested
+ * native point/stem/line remains the click surface, and a non-interactive
+ * label keeps the host's per-frame accessibility/hit sync allocation-free.
+ * @param {object} record Reference record ({ id, kind, label, tip }).
+ * @returns {object}
+ */
 export function createCableOverlayEntry(record) {
   const kind = record?.kind === 'landing-point' ? 'landing-point' : 'cable';
   return {
@@ -104,6 +128,18 @@ export function createCableOverlayEntry(record) {
   };
 }
 
+/**
+ * Bind the cable layer's host visibility and entry lifecycle to the shared
+ * world overlay (same contract as the infrastructure publisher). The layer
+ * supports re-init after destroy (legacy contract), so its teardown path is
+ * hide() — clear the published source and go invisible while staying
+ * reusable. There is deliberately no permanent-destroy method: a hidden
+ * publisher already drops late publishes until the next show().
+ * @param {object} [options]
+ * @param {string} [options.sourceId]
+ * @param {object} [options.host] Test seam for the three host lifecycle calls.
+ * @returns {{show:function():void,publish:function(object[]):void,hide:function():void}}
+ */
 export function createCableOverlayPublisher({
   sourceId = CABLE_OVERLAY_SOURCE_ID,
   host = DEFAULT_OVERLAY_HOST,
@@ -140,12 +176,33 @@ const CABLE_GLOBE_STACK_IDS = Object.freeze(
   new Set(['bing-aerial', 'bing-labels', 'esri-imagery', 'osm']),
 );
 
+/**
+ * Ground-line classification for one map stack. The photoreal stack renders
+ * Google 3D tiles with the Cesium globe HIDDEN, so cable ground lines only
+ * need the 3D-tile classification pass there; every other known stack (the
+ * bing stacks and osm) renders imagery on the shown globe, so only the
+ * terrain pass applies.
+ * Classifying against just the active surface halves the batched
+ * GroundPolylinePrimitive's emitted command sets. BOTH is the safe fallback
+ * for an unknown stack — it renders on every surface, exactly the shipped
+ * pre-optimization behavior.
+ * @param {string|null|undefined} activeId MapStackController stack id.
+ * @returns {Cesium.ClassificationType}
+ */
 export function cableClassificationTypeForStack(activeId) {
   if (activeId === 'photoreal') return Cesium.ClassificationType.CESIUM_3D_TILE;
   if (CABLE_GLOBE_STACK_IDS.has(activeId)) return Cesium.ClassificationType.TERRAIN;
   return Cesium.ClassificationType.BOTH;
 }
 
+/**
+ * Derive the active surface from live scene state. The boot-time
+ * `setStack(..., { silent: true })` fires no 'gev:map-stack-changed' event,
+ * so the initial classification reads the scene the way the height-datum
+ * listeners do: the photoreal regime is exactly "globe hidden".
+ * @param {Cesium.Scene|null|undefined} scene
+ * @returns {Cesium.ClassificationType}
+ */
 export function cableClassificationTypeForScene(scene) {
   if (!scene?.globe) return Cesium.ClassificationType.BOTH;
   return scene.globe.show === false
@@ -158,6 +215,14 @@ const MARKER_COLLECTION_EXPECTATIONS = Object.freeze([
   Object.freeze({ key: '_pointCollection', type: Cesium.PointPrimitiveCollection }),
 ]);
 
+/**
+ * Validate one data source's marker collections WITHOUT mutating anything.
+ * Splitting validation from mutation is what makes the fallback honest: a
+ * shape failure on the SECOND collection (or the second data source) must
+ * not leave the first one already forced to TRANSLUCENT.
+ * @param {Cesium.DataSource|null|undefined} dataSource
+ * @returns {{ready:object[],pending:number,invariantFailed:boolean}}
+ */
 function probeTranslucentMarkerBlend(dataSource) {
   const cluster = dataSource?.clustering;
   if (!cluster) return { ready: [], pending: 0, invariantFailed: true };
@@ -185,6 +250,12 @@ function probeTranslucentMarkerBlend(dataSource) {
   return { ready, pending, invariantFailed: false };
 }
 
+/**
+ * Commit a clean probe. Only ever called once every probe in the batch has
+ * passed, so this cannot land a partial application.
+ * @param {{ready:object[],pending:number}} probe
+ * @returns {{applied:number,pending:number,invariantFailed:boolean}}
+ */
 function commitTranslucentMarkerBlend(probe) {
   for (const collection of probe.ready) {
     if (collection.blendOption !== Cesium.BlendOption.TRANSLUCENT) {
@@ -194,18 +265,79 @@ function commitTranslucentMarkerBlend(probe) {
   return { applied: probe.ready.length, pending: probe.pending, invariantFailed: false };
 }
 
+/**
+ * Force one translucent draw pass for a data source's marker collections.
+ * The default `OPAQUE_AND_TRANSLUCENT` blend emits two draw commands per
+ * collection, and every cable marker is translucent (alpha < 1), so the
+ * opaque pass is pure overhead across 1,917 landing billboards + 2,629
+ * reference points. Cesium has no public accessor for the entity-backed
+ * collections, so this reaches through EntityCluster's private fields under
+ * a SHAPE INVARIANT the caller must honor loudly: the constructor
+ * pre-assigns `_billboardCollection`/`_pointCollection` (= undefined until a
+ * visualizer lazily creates them), so a missing PROPERTY means Cesium's
+ * shape changed — report `invariantFailed` and never touch anything —
+ * while a present-but-undefined value only means "not created yet"
+ * (`pending`). Wrong instance types also fail the invariant. The cables
+ * sources never enable clustering, so created collections persist.
+ * VALIDATE-ALL-THEN-MUTATE-ALL: every field/type check runs before the first
+ * assignment, so a failure anywhere leaves BOTH collections on Cesium's
+ * default blend — the fallback this helper promises.
+ * @param {Cesium.DataSource|null|undefined} dataSource
+ * @returns {{applied:number,pending:number,invariantFailed:boolean}}
+ */
 export function applyTranslucentMarkerBlend(dataSource) {
   const probe = probeTranslucentMarkerBlend(dataSource);
   if (probe.invariantFailed) return { applied: 0, pending: 0, invariantFailed: true };
   return commitTranslucentMarkerBlend(probe);
 }
 
+/**
+ * Monotonic clock for the sweep gate's motion probe. A hoisted declaration:
+ * the module's `export default createTeleGeographySubmarineCableLayer()`
+ * runs before this point in source order.
+ * @returns {number}
+ */
 function defaultSweepClock() {
   return (typeof performance === 'object' && typeof performance.now === 'function')
     ? performance.now()
     : Date.now();
 }
 
+/**
+ * Dirty gate for the reference sweep. TWO dirty conditions, no timer:
+ *
+ * 1. EVENT (primary): the sweep runs on the first frame after a camera
+ *    `moveEnd`, layer enable, or load completion. The former 500 ms timer
+ *    path re-sized stems while frames were flowing, and every re-size
+ *    rebuilt the 2,629-instance batched translucent stem primitive
+ *    (measured: 12 rebuilds in 6 s with the replacement primitive unready
+ *    for 46/360 frames — the felt hitch). Stem lengths are therefore
+ *    deliberately stale mid-drag/mid-flight and settle on release;
+ *    reference visibility and label winners go stale the same way, and the
+ *    shared host keeps reprojecting the published positions per frame.
+ * 2. MOTION FALLBACK: `moveEnd` covers drags, one-shot `setView`, and voice
+ *    `flyTo`, but a TRACKED-entity follow camera or an orbit never emits it,
+ *    so condition 1 alone starves those sessions forever (frozen horizon
+ *    visibility, frozen stems, stale label winners for as long as tracking
+ *    lasts). While frames render, the gate therefore samples the camera at
+ *    most once per `CABLE_SWEEP_MOTION_PROBE_INTERVAL_MS` and re-arms itself
+ *    only when the camera has actually travelled past
+ *    `CABLE_SWEEP_MOTION_EPSILON_M` since the last sweep.
+ *
+ * A PARKED camera still costs exactly zero sweeps: the probe compares against
+ * the last swept position (never the previous frame), so neither a frozen
+ * camera nor sub-epsilon numeric jitter ever accumulates into a sweep, and
+ * the per-frame cost of the fallback is one clock read plus one subtraction.
+ * Position is the only motion channel because it is the only camera input the
+ * sweep consumes — the horizon occluder, the reference distances, the stem
+ * sizing, and the winner ranks all derive from `positionWC` alone, so a
+ * heading-only rotation cannot change a single sweep output and deliberately
+ * does not spend one.
+ * @param {object} [options]
+ * @param {function():number} [options.now] Monotonic clock (test seam).
+ * @param {number} [options.probeIntervalMs]
+ * @param {number} [options.motionEpsilonM]
+ */
 export function createCableReferenceSweepGate({
   now = defaultSweepClock,
   probeIntervalMs = CABLE_SWEEP_MOTION_PROBE_INTERVAL_MS,
@@ -228,7 +360,11 @@ export function createCableReferenceSweepGate({
 
   return {
     markDirty() { dirty = true; },
-
+    /**
+     * @param {Cesium.Camera} [camera] Live camera; omit to disable the motion
+     *   fallback entirely (pure dirty-only gate).
+     * @returns {boolean}
+     */
     shouldRun(camera) {
       if (dirty) {
         dirty = false;
@@ -255,6 +391,18 @@ export function createCableReferenceSweepGate({
   };
 }
 
+/**
+ * Recompute one staticized stem on the sweep cadence. Replaces the former
+ * per-frame `CallbackProperty` pair: constant properties are redefined only
+ * when the camera-scaled tip moved beyond the settle epsilon, and the two
+ * preallocated position buffers alternate so each real change raises exactly
+ * one geometry notification (the localGeojson double-buffer pattern).
+ * @param {object} record Reference record with entity/base/tip/nextTip/buffers.
+ * @param {Cesium.Cartesian3} cameraPositionWC
+ * @param {number} canvasHeight CSS-pixel canvas height.
+ * @param {number} fov Camera frustum field of view (radians).
+ * @returns {boolean} True when the stem geometry was redefined.
+ */
 export function updateCableReferenceStem(record, cameraPositionWC, canvasHeight, fov) {
   const distance = Cesium.Cartesian3.distance(cameraPositionWC, record.base);
   const effectiveDistance = Math.max(distance, 5000);
@@ -528,6 +676,11 @@ export function createTeleGeographySubmarineCableLayer({
     if (landingBlend.applied > 0 && referenceBlend.applied > 0) _markerBlendDone = true;
   }
 
+  /**
+   * Re-classify every cable ground line for the active surface. One batched
+   * ground-primitive rebuild per stack switch — never per frame.
+   * @param {Cesium.ClassificationType} next
+   */
   function applyCableClassification(next) {
     if (next === undefined || next === _classificationType) return;
     _classificationType = next;

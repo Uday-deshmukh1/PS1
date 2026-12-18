@@ -19,6 +19,11 @@ const ACCENT_RGB = Object.freeze({
   yellow: '244, 227, 108',
 });
 
+/**
+ * Severity stop name → "r, g, b" accent string (defaults to yellow).
+ * @param {string} stopName - 'red' | 'orange' | 'yellow'.
+ * @returns {string}
+ */
 export function accentForSeverity(stopName) {
   return ACCENT_RGB[stopName] || ACCENT_RGB.yellow;
 }

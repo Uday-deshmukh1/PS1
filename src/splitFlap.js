@@ -92,6 +92,27 @@ function nowMs() {
     : Date.now();
 }
 
+/**
+ * Diff two strings into per-character flap cells with staggered delays.
+ *
+ * Unchanged characters do not animate — a real split-flap cell that already
+ * shows the right glyph simply does not move, which is both authentic and
+ * free. The stagger is rebased on the FIRST changed column so a label whose
+ * head is stable ("LOAD COMPLETE" keeps "LOAD" from "LOADING LIVE DATA")
+ * starts flipping immediately instead of idling through untouched columns.
+ *
+ * Pure — no DOM, no clock. This is the unit-tested core.
+ *
+ * @param {string} fromText - Glyphs currently on screen.
+ * @param {string} toText - Text to settle on.
+ * @param {{charMs?: number, staggerMs?: number, maxTotalMs?: number}} [options]
+ * @returns {{
+ *   cells: Array<{index: number, from: string, to: string, changed: boolean,
+ *                 vacating: boolean, delayMs: number}>,
+ *   durationMs: number, staggerMs: number, changedCount: number,
+ *   firstChanged: number, lastChanged: number,
+ * }}
+ */
 export function planSplitFlap(fromText, toText, options = {}) {
   const charMs = positiveNumber(options.charMs, FLAP_CHAR_MS);
   const baseStagger = positiveNumber(options.staggerMs, FLAP_STAGGER_MS);
@@ -158,6 +179,27 @@ function displayedGlyph(cell, turned) {
   return (turned ? cell.to : cell.from) || BLANK;
 }
 
+/**
+ * The glyphs a cascade is actually SHOWING at `elapsedMs`.
+ *
+ * A column that has not reached its stagger delay yet still displays its old
+ * glyph; one past the halfway turn displays its new one; unchanged columns
+ * never moved. This is what an interrupting change must flap away from, so
+ * no column ever shows a glyph that was never visually current.
+ *
+ * The result is positionally true by construction: it always has exactly one
+ * character per column, so index N of the string is always column N of the
+ * board. A cleared or not-yet-filled column reads as a blank rather than
+ * closing up — otherwise a later glyph would appear to occupy an earlier
+ * column and an interrupt would flap the wrong glyph away.
+ *
+ * Pure — no DOM.
+ *
+ * @param {{cells: Array<object>}} plan - A plan from `planSplitFlap`.
+ * @param {number} elapsedMs - Milliseconds since the cascade started.
+ * @param {{charMs?: number, turnRatio?: number}} [options]
+ * @returns {string} The currently displayed string, one character per column.
+ */
 export function visibleGlyphs(plan, elapsedMs, options = {}) {
   const charMs = positiveNumber(options.charMs, FLAP_CHAR_MS);
   const turnRatio = Number.isFinite(Number(options.turnRatio))
@@ -298,6 +340,19 @@ function settle(element, expected, easeMs) {
   easeWidth(element, cascadeWidth, naturalWidth, easeMs);
 }
 
+/**
+ * Set a chip label, flipping the changed characters into place.
+ *
+ * Safe to call on every tick: the chips are repainted by a 500 ms ticker and
+ * a 60 ms one, so an unchanged write must be a no-op or the animation would
+ * restart forever. Returns whether a flap was actually started.
+ *
+ * @param {HTMLElement|null} element - Chip label element.
+ * @param {string} text - Text to settle on.
+ * @param {{immediate?: boolean, charMs?: number, staggerMs?: number,
+ *          maxTotalMs?: number}} [options]
+ * @returns {boolean} True when a flap animation was started.
+ */
 export function setSplitFlapText(element, text, options = {}) {
   if (!element) return false;
   const next = String(text ?? '');

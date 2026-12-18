@@ -44,6 +44,12 @@ class MockLayerEvent {
   }
 }
 
+/**
+ * @param {object} [options]
+ * @param {boolean} [options.sampleHeightSupported] Scene height-sampling capability.
+ * @param {Function} [options.sampleHeight] Initial scene.sampleHeight behavior
+ *   (default: throws like a scene whose tiles are not sampleable yet).
+ */
 async function createRealLocalLayerHarness({
   sampleHeightSupported = false,
   sampleHeight = () => { throw new Error('tiles not sampleable yet'); },

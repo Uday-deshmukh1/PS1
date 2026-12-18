@@ -77,6 +77,21 @@ const CONTEXT_MODE_RESULT_FIELDS = Object.freeze([
 
 const NESTED_CONTEXT_RESULT_FIELDS = Object.freeze(['context', 'contextRollback']);
 
+/**
+ * Report a context-mode payload in the tools' own vocabulary.
+ *
+ * `set_context_mode` accepts 'contacts' while the mode's internal id is
+ * 'flights'. Reporting the internal id back made the model read
+ * `mode:'flights'` as "Contacts is off" and refuse to answer from the Contacts
+ * window counts sitting in the very same payload (owner field session
+ * 2026-08-21). Secondary fields and nested transition/rollback results are
+ * translated too — one leaked internal id is enough to recreate the confusion,
+ * and a rollback result is exactly what the model reads when something went
+ * wrong. Each internal id is kept alongside as `<field>Internal` for anything
+ * reasoning about layers.
+ * @param {object|null|undefined} state Any payload carrying context-mode fields.
+ * @returns {object|null|undefined} The same payload, modes translated.
+ */
 function withContextModeVocabulary(state) {
   if (!state || typeof state !== 'object') return state;
   let out = state;
@@ -214,6 +229,16 @@ const VISIBLE_ENTITY_SHORTLIST = 64;
 const BASEMAP_CONTEXT_WAIT_MS = 1500;
 const viewTargetCache = new WeakMap();
 
+/**
+ * Read one layer's authoritative visibility and lifecycle presentation state.
+ * Falls back to stable enabled/disabled state for lightweight adapters that do
+ * not expose the manager lifecycle API.
+ * @param {object|null} dataManager Layer manager or lightweight adapter.
+ * @param {string} layerId Registered layer identifier.
+ * @param {object} [options] Fallback options.
+ * @param {boolean} [options.fallbackEnabled=false] Observed state when no manager read is available.
+ * @returns {{enabled:boolean,lifecycleState:string,lifecycleUncertain:boolean}} Lifecycle summary.
+ */
 export function readLayerLifecycleSummary(dataManager, layerId, { fallbackEnabled = false } = {}) {
   let lifecycle = null;
   try {
@@ -1504,6 +1529,13 @@ export async function controlRadio(viewer, dataManager, args = {}, options = {})
   throw new Error(`Unknown Radio action: ${args.action || 'missing'}`);
 }
 
+/**
+ * Maps a CCTV focus code to an honest voice-tool result.
+ * @param {string|boolean} focusResult CCTV focus result code.
+ * @param {Object} [options]
+ * @param {boolean} [options.cameraSelected=false] Whether this action first selected a camera.
+ * @returns {{ok: boolean, error: string|null}} Voice-facing result fields.
+ */
 export function cctvVoiceFocusOutcome(focusResult, { cameraSelected = false } = {}) {
   if (focusResult === CCTV_FOCUS_RESULT.FOCUSED || focusResult === true) {
     return { ok: true, error: null };
@@ -1527,6 +1559,18 @@ export function cctvVoiceFocusOutcome(focusResult, { cameraSelected = false } = 
   return { ok: false, error: 'No active camera to focus' };
 }
 
+/**
+ * Spoken name for a tracked entity descriptor.
+ *
+ * Aircraft follow the flight layers' label convention — callsign →
+ * registration → icao24 — so the narrated name matches the readout and the
+ * detection card instead of speaking a raw hex at a contact the UI is calling
+ * `N123AB`. Vessels and satellites carry no `registration`, so that link
+ * simply falls through to their own name/mmsi/noradId links.
+ * @param {object} found - Layer descriptor from `findByQuery`.
+ * @param {string} query - The spoken query, used as the last resort.
+ * @returns {string} A non-empty display name.
+ */
 export function formatTrackedEntityLabel(found, query = '') {
   const text = (v) => String(v ?? '').trim();
   return text(found?.callsign)
@@ -1991,6 +2035,23 @@ function normalizeCockpitNavigationHints(rawAction) {
   };
 }
 
+/**
+ * Normalize a spoken/typed aircraft-class filter to the class id the analyst
+ * records carry.
+ *
+ * Every real `classifyAircraft()` id is a single unpunctuated word, so callers
+ * already say them exactly and a plain lower-case is enough. The one exception
+ * is the TR-3B Easter egg (`tr3b`): people write and say it hyphenated, so
+ * "TR-3B" / "tr 3b" / "tr 3 b" would otherwise reach the analyst as a value no
+ * record matches. Collapsing spaces and hyphens and comparing against THAT ONE
+ * id keeps this surgical — no general alias table, and no other class id
+ * collapses to `tr3b`, so nothing else can be caught by it.
+ *
+ * App-side only: the voice tool schema and the model instructions are
+ * untouched, so this costs no prompt-cache churn.
+ * @param {*} value Raw class filter from the tool call or an utterance hint.
+ * @returns {string|null} Class id, or null when nothing was supplied.
+ */
 function normalizeAircraftClassFilter(value) {
   const raw = String(value || '').trim().toLowerCase();
   if (!raw) return null;
@@ -2275,6 +2336,19 @@ async function getEntityContext(viewer, dataManager, styleManager, args = {}) {
   };
 }
 
+/**
+ * Answer an entity-centred "how many aircraft nearby" from the Contacts
+ * engine, or null when the question is not that.
+ *
+ * Applies only when the requested radius centre IS the active Contacts
+ * subject: that is precisely the case where the operator can see a number on
+ * the panel, so the spoken answer must be that number. Everything else — an
+ * explicit region, an arbitrary point, a named place — keeps the general
+ * record engine, which is what those questions actually mean.
+ * @param {object} args Tool arguments.
+ * @param {object} result The general engine's result, reused for scope text.
+ * @returns {object|null} A unified-count payload, or null.
+ */
 function aircraftProximityWindowForQuery(args, result) {
   const scope = args?.scope;
   if (String(scope?.kind || '').toLowerCase() !== 'radius') return null;
@@ -2331,6 +2405,19 @@ function aircraftProximityWindowForQuery(args, result) {
 
 const SUBJECT_CENTER_TOLERANCE_KM = 1;
 
+/**
+ * Is this requested centre the Contacts subject's own position?
+ *
+ * Measured as true ground distance. A lat/lon delta box was wrong in a way
+ * that hid at the equator and widened toward it: a degree of longitude is
+ * ~111 km at the equator and ~78 km at 45°, so a fixed 0.01° box spans a
+ * different real distance at every latitude, and its diagonal admitted centres
+ * ~1.5 km away — far enough to be a different place, close enough to slip
+ * through and get answered as the subject's window.
+ * @param {{lat: number, lon: number}} center Requested centre.
+ * @param {Cesium.Cartesian3} subjectPosition Subject's world position.
+ * @returns {boolean} True when the two are the same place.
+ */
 function centerMatchesSubject(center, subjectPosition) {
   if (!Number.isFinite(center?.lat) || !Number.isFinite(center?.lon)) return false;
   const carto = Cesium.Cartographic.fromCartesian(subjectPosition);
@@ -2881,6 +2968,15 @@ function uniqueStrings(values) {
     .filter(Boolean))];
 }
 
+/**
+ * Normalize a feed-sourced label (place/street/POI name from OSM, geocoding,
+ * Google Places, etc.) before it enters the voice LLM's scene context.
+ * Collapses newlines/control chars to single spaces and hard-caps length, so
+ * crafted map data can't smuggle multi-line "instructions" into the prompt.
+ * Defense-in-depth — these are reference labels, not commands.
+ * @param {*} value - Raw label value.
+ * @returns {string} Sanitized single-line label (max 120 chars).
+ */
 function sanitizeLabel(value) {
   const text = String(value || '');
   let out = '';
@@ -3081,6 +3177,12 @@ let _analystEngine = null;
 
 const VIEWPORT_LOADED_LAYERS = new Set(['flights']);
 
+/**
+ * The Contacts panel's own counts, or null when Contacts has no subject.
+ * Read through the awareness snapshot the panel renders, so the two cannot
+ * diverge no matter which surface asks.
+ * @returns {object|null} Panel-equivalent window counts.
+ */
 function activeContactsWindow() {
   try {
     return contactsWindowFromSnapshot(militaryAwarenessLayer.getContextSnapshot?.());
@@ -3102,7 +3204,12 @@ function analystProviders(viewer, dataManager, { recordLimitByLayer = null } = {
         : (mod.getAnalystRecords() || []);
     },
     resolveRegionRing: (name) => resolveRegionRingForQuery(name),
-
+    /**
+     * The active Contacts subject, when there is one — the centre the operator
+     * is reasoning about while Contacts is up. Null whenever Contacts is off,
+     * so view-centred behaviour is unchanged outside it.
+     * @returns {{lat: number, lon: number, label: string|null}|null} Subject centre.
+     */
     getContextSubject() {
       const snapshot = militaryAwarenessLayer.getContextSnapshot?.();
       const subject = snapshot?.subject;

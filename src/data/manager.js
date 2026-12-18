@@ -64,6 +64,11 @@ function refreshFailureFromStats(stats, label) {
   return null;
 }
 
+/**
+ * Normalize heterogeneous layer stats into one honest control-chip state.
+ * @param {object|null} stats Layer getStats() result.
+ * @returns {'nominal'|'loading'|'degraded'|'stale'|'fallback'|'unavailable'} Feed state.
+ */
 export function layerFeedState(stats = {}) {
   const state = stats || {};
   const status = typeof state.status === 'string' ? state.status.toLowerCase() : '';
@@ -336,6 +341,16 @@ export class DataLayerManager {
     return result !== false;
   }
 
+  /**
+   * Request one fresh update for an already-enabled layer. If the periodic
+   * loop currently owns a refresh, wait for it to settle and then run a new
+   * update so viewport-dependent callers do not reuse work started for the
+   * prior camera location.
+   * @param {string} layerId Registered layer id.
+   * @param {object} [options] Refresh authority.
+   * @param {AbortSignal|null} [options.signal] Caller cancellation authority.
+   * @returns {Promise<boolean>} True only when the requested fresh update settles successfully.
+   */
   async refreshLayer(layerId, { signal = null } = {}) {
     const entry = this.layers.get(layerId);
     if (
@@ -1208,11 +1223,25 @@ export class DataLayerManager {
     return entry.enabled;
   }
 
+  /**
+   * Whether a layer is effectively enabled, counting in-flight transitions as
+   * their target state. Context capture/isolation must use THIS (not the
+   * settled `isEnabled()`) so a layer mid-activation is isolated and
+   * snapshotted as ON, and a layer honoring a user's in-flight OFF is not
+   * snapshotted (and later restored) as ON.
+   * @param {string} layerId Registered layer identifier.
+   * @returns {boolean}
+   */
   isEffectivelyEnabled(layerId) {
     const entry = this.layers.get(layerId);
     return entry ? this._effectiveEnabled(entry) : false;
   }
 
+  /**
+   * Snapshot the exact set of registered layers the user currently intends
+   * enabled, counting in-flight transitions as their target state.
+   * @returns {Set<string>} A detached set safe for later restoration.
+   */
   getEnabledLayerIds() {
     return new Set(
       [...this.layers]
@@ -1221,6 +1250,18 @@ export class DataLayerManager {
     );
   }
 
+  /**
+   * Turn off every layer whose latest authoritative intent is currently ON.
+   * Reverse registration order lets dependents settle their teardown before
+   * an earlier-registered dependency receives its final OFF intent. Each layer
+   * keeps its normal latest-intent manager authority, so a newer direct request
+   * can supersede this batch without being overwritten by a retry loop.
+   *
+   * @param {object} [options] Clear transition options.
+   * @param {string} [options.origin='user'] Visibility-event origin.
+   * @param {symbol|null} [options.notificationToken] Shared notification owner.
+   * @returns {Promise<{targetIds:string[],items:object[],clearedIds:string[],notClearedIds:string[]}>}
+   */
   async clearSelectedLayers({ origin = 'user', notificationToken = null } = {}) {
     const clearBatchId = Symbol('clear-selected-layers');
     const targets = [...this.layers]
@@ -1230,6 +1271,8 @@ export class DataLayerManager {
         intentEpoch: entry.visibilityIntentEpoch,
       }))
       .reverse();
+
+    // All's global OFF authority observable synchronously while preserving
 
     for (const { layerId, intentEpoch } of targets) {
       const entry = this.layers.get(layerId);
@@ -1293,6 +1336,21 @@ export class DataLayerManager {
     };
   }
 
+  /**
+   * Restore the exact enabled set captured before a focused mode took over.
+   * Each transition uses the normal serialized lifecycle and visibility event
+   * path so subscribers observe the same state changes as direct operations.
+   *
+   * @param {Iterable<string>} enabledLayerIds Exact target enabled layer ids.
+   * @param {object} [options] Restore notification options.
+   * @param {string} [options.origin='programmatic'] Visibility event origin.
+   * @param {symbol|null} [options.notificationToken] Opaque caller token used
+   * to correlate one transition's user-facing failure notification.
+   * @param {Iterable<string>} [options.excludeLayerIds] Layers owned by an
+   * in-flight transition that must not enqueue behind themselves.
+   * @param {AbortSignal|null} [options.signal] Caller cancellation authority.
+   * @returns {Promise<void>} Resolves after every registered layer settles.
+   */
   async restoreEnabledLayerIds(
     enabledLayerIds,
     {
@@ -1351,6 +1409,12 @@ export class DataLayerManager {
     throw error;
   }
 
+  /**
+   * Wait until lifecycle work already queued for one layer has settled.
+   * Callers use this outside manager listeners before scheduling reconciliation.
+   * @param {string} layerId Layer identifier.
+   * @returns {Promise<void>} Resolves after the captured queue settles.
+   */
   async waitForLayerSettled(layerId) {
     const entry = this.layers.get(layerId);
     if (!entry) return;
@@ -1711,18 +1775,37 @@ export class DataLayerManager {
     return () => this._listeners.delete(callback);
   }
 
+  /**
+   * Subscribe to explicit setEnabled intent before it joins the lifecycle queue.
+   * This lets a newer direct-user OFF request cancel older work before that work
+   * can publish an intermediate settled visibility state.
+   * @param {(change:{type:string,layerId:string,enabled:boolean,origin:string}) => void} callback
+   * @returns {() => void} Unsubscribe function.
+   */
   subscribeVisibilityRequests(callback) {
     if (typeof callback !== 'function') return () => {};
     this._visibilityRequestListeners.add(callback);
     return () => this._visibilityRequestListeners.delete(callback);
   }
 
+  /**
+   * Register a visibility guard evaluated before layer lifecycle work. Guards
+   * may await bounded mode preparation and return a string or `{reason}` to
+   * refuse a transition.
+   * @param {(change:{type:string,layerId:string,enabled:boolean,origin:string}) => (string|object|null|void)} callback Guard.
+   * @returns {() => void} Unsubscribe function.
+   */
   addVisibilityGuard(callback) {
     if (typeof callback !== 'function') return () => {};
     this._visibilityGuards.add(callback);
     return () => this._visibilityGuards.delete(callback);
   }
 
+  /**
+   * Subscribe to the awaited pre-destroy lifecycle boundary.
+   * @param {(change:{type:string,layerId:string}) => (void|Promise<void>)} callback
+   * @returns {() => void} Unsubscribe function.
+   */
   subscribeBeforeDestroy(callback) {
     if (typeof callback !== 'function') return () => {};
     this._beforeDestroyListeners.add(callback);
@@ -1841,6 +1924,13 @@ export class DataLayerManager {
     }
   }
 
+  /**
+   * Read a layer's optional row-control descriptor, tolerating a throw so one
+   * misbehaving layer cannot blank the whole panel. Resolved from the registry
+   * rather than the `getAll()` projection, which deliberately omits `module`.
+   * @param {string} layerId Registered layer id.
+   * @returns {{ chips?: Array<object>, legend?: Array<object> }|null} Descriptor.
+   */
   _rowControlsFor(layerId) {
     const module = this.layers.get(layerId)?.module;
     if (typeof module?.getRowControls !== 'function') return null;
@@ -1852,6 +1942,19 @@ export class DataLayerManager {
     }
   }
 
+  /**
+   * Render a layer's row chips and color legend, and keep the whole block
+   * hidden while the layer is off (or while a dependency owner has surrendered
+   * it) so a quiet row stays quiet.
+   *
+   * Chip BUTTONS are reconciled in place, keyed by chip id, rather than
+   * rebuilt: this runs on every panel refresh — including the one the chip's
+   * own click triggers — and replacing the node would drop keyboard focus
+   * mid-interaction. Legend entries hold no focus and no listeners, so they
+   * are replaced freely.
+   * @param {HTMLElement|null} container The row's `.data-toggle-controls` node.
+   * @param {object} layer Registered layer entry.
+   */
   _syncRowControls(container, layer) {
     if (!container) return;
     const controls = layer.enabled ? this._rowControlsFor(layer.id) : null;

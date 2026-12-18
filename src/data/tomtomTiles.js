@@ -6,6 +6,14 @@ export const MAX_TILE_ZOOM = 16;
 
 const MERCATOR_LAT_LIMIT = 85.05112878;
 
+/**
+ * Validate a z/x/y tile coordinate for the TomTom flow proxy.
+ *
+ * @param {number} z - Zoom level; integer within [MIN_TILE_ZOOM, MAX_TILE_ZOOM].
+ * @param {number} x - Tile column; integer within [0, 2^z - 1].
+ * @param {number} y - Tile row; integer within [0, 2^z - 1].
+ * @returns {boolean} True when the coordinate is a fetchable tile.
+ */
 export function isValidTileCoord(z, x, y) {
   if (!Number.isInteger(z) || !Number.isInteger(x) || !Number.isInteger(y)) return false;
   if (z < MIN_TILE_ZOOM || z > MAX_TILE_ZOOM) return false;
@@ -13,6 +21,16 @@ export function isValidTileCoord(z, x, y) {
   return x >= 0 && x < n && y >= 0 && y < n;
 }
 
+/**
+ * Convert a lon/lat (degrees) to the containing slippy tile at zoom `z`.
+ * Latitude is clamped to the Web Mercator limit; results are clamped into
+ * [0, 2^z - 1] so antimeridian/pole inputs stay valid.
+ *
+ * @param {number} lon - Longitude in degrees.
+ * @param {number} lat - Latitude in degrees.
+ * @param {number} z - Zoom level.
+ * @returns {{x:number, y:number}} Tile column/row.
+ */
 export function lonLatToTile(lon, lat, z) {
   const n = 2 ** z;
   const clampedLat = Math.max(-MERCATOR_LAT_LIMIT, Math.min(MERCATOR_LAT_LIMIT, lat));
@@ -27,6 +45,14 @@ export function lonLatToTile(lon, lat, z) {
   };
 }
 
+/**
+ * Compute the geographic bounding box of a slippy tile.
+ *
+ * @param {number} z - Zoom level.
+ * @param {number} x - Tile column.
+ * @param {number} y - Tile row.
+ * @returns {{west:number, south:number, east:number, north:number}} Degrees.
+ */
 export function tileToBBox(z, x, y) {
   const n = 2 ** z;
   const lonAt = (col) => (col / n) * 360 - 180;
@@ -39,6 +65,19 @@ export function tileToBBox(z, x, y) {
   };
 }
 
+/**
+ * List the tiles covering a lat/lon bounding box at the given zoom.
+ *
+ * Traffic fetch bounds are clamped to a 0.05° span, so this is 1–4 tiles at
+ * the default z12 in practice; `maxTiles` is a defensive truncation cap for
+ * malformed/oversized inputs (row-major from the northwest corner).
+ *
+ * @param {{south:number, west:number, north:number, east:number}} bounds - Degrees.
+ * @param {number} [zoom=12] - Tile zoom level.
+ * @param {Object} [opts]
+ * @param {number} [opts.maxTiles=64] - Safety cap on returned tiles.
+ * @returns {Array<{z:number, x:number, y:number}>} Covering tiles.
+ */
 export function tilesForBounds(bounds, zoom = 12, { maxTiles = 64 } = {}) {
   if (!bounds) return [];
   const { south, west, north, east } = bounds;
@@ -56,10 +95,26 @@ export function tilesForBounds(bounds, zoom = 12, { maxTiles = 64 } = {}) {
   return tiles;
 }
 
+/**
+ * UTC calendar-day key for budget bucketing.
+ *
+ * @param {number} [epochMs=Date.now()] - Timestamp in ms.
+ * @returns {string} 'YYYY-MM-DD' in UTC.
+ */
 export function utcDayKey(epochMs = Date.now()) {
   return new Date(epochMs).toISOString().slice(0, 10);
 }
 
+/**
+ * Normalize a persisted budget state against today's UTC day key.
+ * Rolls the counter to zero on day change; replaces missing/corrupt state.
+ * Returns the SAME object when it is already valid for `dayKey` (cheap to
+ * call on every request).
+ *
+ * @param {{date:string, count:number}|null|undefined} state - Persisted state.
+ * @param {string} dayKey - Today's UTC day key (from `utcDayKey`).
+ * @returns {{date:string, count:number}} Valid state for `dayKey`.
+ */
 export function normalizeBudget(state, dayKey) {
   const valid = Boolean(state)
     && state.date === dayKey
@@ -68,6 +123,13 @@ export function normalizeBudget(state, dayKey) {
   return valid ? state : { date: dayKey, count: 0 };
 }
 
+/**
+ * Whether the daily soft cap has been reached.
+ *
+ * @param {{count:number}} state - Normalized budget state.
+ * @param {number} limit - Daily tile budget; non-positive/invalid never blocks.
+ * @returns {boolean} True when `count >= limit`.
+ */
 export function isOverBudget(state, limit) {
   if (!Number.isFinite(limit) || limit <= 0) return false;
   return state.count >= limit;

@@ -66,28 +66,39 @@ const DEV_FRESH_EXTERNAL_KEYS_AT_BOOT = new Set(
     .filter((name) => knownKeySetupEnvVars().has(name)),
 );
 
+/** @type {string|null} Current OAuth2 bearer token. */
 let _openskyToken = null;
-
+/** @type {number} Epoch-ms when the current token expires. */
 let _openskyTokenExpiry = 0;
-
+/** @type {Promise<string|null>|null} In-flight token refresh promise (coalesces concurrent callers). */
 let _openskyTokenPromise = null;
-
+/** @type {string|null} Cached upstream response body (JSON text). */
 let _openskyCacheBody = null;
-
+/** @type {number} HTTP status of the cached response. */
 let _openskyCacheStatus = 0;
-
+/** @type {number} Epoch-ms when the response was cached. */
 let _openskyCacheTime = 0;
-
+/** @type {{requestedMode:string,usedMode:string,reason:string}|null} Auth metadata for the cached response. */
 let _openskyCacheMeta = null;
-
+/** @type {number|null} Source snapshot epoch from the cached OpenSky body. */
 let _openskyCacheSourceEpochMs = null;
 
 const OPENSKY_CACHE_MS = 9000;
 
+// The global /states/all this proxy fetches costs 4 CREDITS per call against
+
+/** @type {number} Current adaptive TTL (ms) — starts at the base cache TTL. */
 let _openskyTtlMs = OPENSKY_CACHE_MS;
-
+/** @type {number} Epoch-ms before which no upstream fetch is attempted. */
 let _openskyCooldownUntil = 0;
-
+/**
+ * Picks the cache TTL from the remaining daily credit budget.
+ * Client polls every 30 s, so tiers ≤30 s cost the same 480 credits/h; the
+ * later tiers stretch the day: >2400 → ~3 h of full freshness, then 30 s
+ * (~2.5 h), 90 s (~5 h), 300 s (~8 h) ≈ 18+ h of continuous use per day.
+ * @param {number} remaining - X-Rate-Limit-Remaining header value.
+ * @returns {number} TTL in ms.
+ */
 function openskyAdaptiveTtlMs(remaining) {
   if (!Number.isFinite(remaining)) return OPENSKY_CACHE_MS;
   if (remaining > 2400) return OPENSKY_CACHE_MS;
@@ -95,9 +106,9 @@ function openskyAdaptiveTtlMs(remaining) {
   if (remaining > 400) return 90_000;
   return 300_000;
 }
-
+/** @type {boolean} Guards duplicate auth-failure warnings in logs. */
 let _openskyAuthWarned = false;
-
+/** @type {boolean} Guards duplicate invalid-auth-mode warnings. */
 let _openskyAuthModeWarned = false;
 
 const OPENSKY_AUTH_MODE_DEFAULT = 'oauth';
@@ -133,9 +144,9 @@ const OVERPASS_DISK_DIR = path.join(process.cwd(), '.gev-cache', 'overpass');
 const OVERPASS_TIMEOUT_MS = 22000;
 
 const OVERPASS_CACHE_MAX_ENTRIES = 120;
-
+/** @type {Map<string,{status:number,body:string,contentType:string,endpoint:string,cachedAt:number}>} */
 const _overpassCache = new Map();
-
+/** @type {Map<string,Promise>} In-flight Overpass requests keyed by normalized query body. */
 const _overpassInFlight = new Map();
 
 export function isOverpassBoundaryQuery(cacheKey) {
@@ -201,6 +212,17 @@ function simplifyElementGeometry(el, minPoints, toleranceDeg) {
   }
 }
 
+/**
+ * Server-side geometry simplification for large Overpass `out geom` payloads.
+ * Region/state boundary pivots return multi-MB coastline rings whose fidelity
+ * nothing downstream needs (the client re-simplifies for draw); decimating them
+ * HERE shrinks the disk cache, the wire, and client parse time — and is what
+ * makes the raised read cap safe. Anything unparseable or below the thresholds
+ * passes through byte-identical. Exported for tests (opts override thresholds).
+ *
+ * @param {string} bodyText - Raw upstream JSON body.
+ * @returns {string} Possibly-simplified JSON body.
+ */
 export function simplifyOverpassPayloadBody(bodyText, opts = {}) {
   const minBytes = opts.minBytes ?? OVERPASS_SIMPLIFY_MIN_BYTES;
   const minPoints = opts.minPoints ?? OVERPASS_SIMPLIFY_MIN_POINTS;
@@ -225,6 +247,11 @@ function overpassDiskPath(cacheKey) {
   return path.join(OVERPASS_DISK_DIR, `${createHash('sha1').update(cacheKey).digest('hex')}.json`);
 }
 
+/**
+ * Read a disk-cached Overpass payload. maxAgeMs Infinity = any age (the
+ * serve-stale path when every mirror is down).
+ * @returns {Promise<?Object>} Payload with cachedAt, or null.
+ */
 export async function readOverpassDisk(cacheKey, maxAgeMs) {
   try {
     const raw = await fsp.readFile(overpassDiskPath(cacheKey), 'utf8');
@@ -245,6 +272,22 @@ function writeOverpassDisk(cacheKey, payload) {
     .catch((err) => console.warn('[Overpass Proxy] disk cache write failed:', err?.message || err));
 }
 
+/**
+ * Resolve every cache/coalescing layer before admitting a request to the local
+ * upstream rate limiter. The injected limiter callback is invoked exactly once
+ * for a complete cache miss and never for memory, in-flight, or disk hits.
+ * Exported so the admission ordering can be tested without a Vite server.
+ *
+ * @param {object} options
+ * @param {string} options.cacheKey
+ * @param {Map<string, object>} options.memoryCache
+ * @param {Map<string, Promise<object>>} options.inFlight
+ * @param {()=>Promise<object|null>} options.readDisk
+ * @param {()=>boolean} options.allowUpstream
+ * @param {number} [options.now]
+ * @param {number} [options.cacheMs]
+ * @returns {Promise<{source:'HIT'|'INFLIGHT'|'DISK'|'UPSTREAM'|'RATE_LIMITED', payload:object|null}>}
+ */
 export async function resolveOverpassPreflight({
   cacheKey,
   memoryCache,
@@ -297,11 +340,11 @@ const ROUTE_MAX_TOTAL_KM = 2500;
 const RATE_LIMITER_MAX_KEYS = 2000;
 function makeRateLimiter({ windowMs, max, globalMax }) {
   const hits = new Map();
-  let globalTimes = [];
+  let globalTimes = []; // all hits in window, for the global backstop
   return function allow(key) {
     const now = Date.now();
     globalTimes = globalTimes.filter((t) => now - t < windowMs);
-    if (globalMax && globalTimes.length >= globalMax) return false;
+    if (globalMax && globalTimes.length >= globalMax) return false; // global backstop
     const recent = (hits.get(key) || []).filter((t) => now - t < windowMs);
     if (recent.length >= max) { hits.set(key, recent); return false; }
     recent.push(now);
@@ -324,6 +367,18 @@ const _overpassRateLimiter = makeRateLimiter({ windowMs: 60_000, max: 90, global
 const _militaryInstallationsRateLimiter = makeRateLimiter({ windowMs: 60_000, max: 90, globalMax: 300 });
 const _routeRateLimiter = makeRateLimiter({ windowMs: 60_000, max: 60, globalMax: 200 });
 
+/**
+ * Opt-in per-IP rate limiter for the cost-bearing API proxies (OpenAI / Google).
+ * DEFAULT IS UNLIMITED: when the env var is unset, `0`, or non-numeric, this
+ * returns `null` and the caller skips the check entirely — a runtime no-op that
+ * preserves the original behavior. Only a positive integer N enables a fixed
+ * 60s window of N requests/IP (built lazily once, then reused so its per-IP
+ * window state persists across requests). The global backstop is set to a
+ * generous multiple of the per-IP cap so a single host can't starve the rest.
+ *
+ * @param {string|undefined} envValue - Raw env value (requests/min/IP).
+ * @returns {((key:string)=>boolean)|null} An `allow(key)` fn, or null when unlimited.
+ */
 function makeOptInRateLimiter(envValue) {
   const max = Number(envValue);
   if (!Number.isFinite(max) || max <= 0) return null;
@@ -343,6 +398,16 @@ function googleRateLimiter() {
   return _googleRateLimiter;
 }
 
+/**
+ * Apply an opt-in limiter to a request, writing a 429 when over the cap.
+ * When `limiter` is null (unlimited, the default) this is a no-op returning
+ * `true`, so the handler proceeds exactly as before.
+ *
+ * @param {((key:string)=>boolean)|null} limiter
+ * @param {import('http').IncomingMessage} req
+ * @param {import('http').ServerResponse} res
+ * @returns {boolean} True if the request may proceed; false if a 429 was sent.
+ */
 function enforceOptInRateLimit(limiter, req, res) {
   if (!limiter) return true;
   if (limiter(clientKey(req))) return true;
@@ -368,8 +433,23 @@ const OVERPASS_ELEMENT_TYPES = 'node|way|relation|nwr|nw|nr|wr|rel';
 const OVERPASS_SELECTOR_RE = new RegExp(`\\b(?:${OVERPASS_ELEMENT_TYPES}|area)\\b`);
 
 const OVERPASS_AREA_ELEMENT_RE = new RegExp(`\\b(?:${OVERPASS_ELEMENT_TYPES})\\s*\\(\\s*area\\b`, 'i');
-
+/** A single bbox 4-tuple `(s,w,n,e)` (non-global so it does not advance lastIndex). */
 const OVERPASS_BBOX_RE = /\(\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*\)/;
+
+/**
+ * Validate + clamp an Overpass form body. Defends the generic proxy against
+ * planet-scale abuse: requires exactly one `data` query in which EVERY element
+ * selector is individually spatially bounded (around / bbox / is_in / poly /
+ * area-set / pivot), rejects oversized radii and world-sized bboxes, and clamps
+ * every `[timeout:]` directive. Comments + quoted literals are stripped first so
+ * a fake bound inside a tag value can't satisfy the check.
+ *
+ * Every real app caller passes (annotations/locations/cctv use `around:`/`is_in`/
+ * `area.`/`pivot`; traffic uses a small `(s,w,n,e)` bbox); a mixed query that
+ * pairs one bounded selector with a global one is rejected.
+ *
+ * @returns {{ok:true, body:string} | {ok:false, error:string}}
+ */
 
 function stripOverpassNoise(src) {
   let out = '';
@@ -438,6 +518,8 @@ function sanitizeOverpassBody(rawBody) {
   if (/\bpoly\s*:/i.test(stripped)) {
     return { ok: false, error: 'Overpass poly filter not allowed' };
   }
+
+  // statement. So `way[...]->.a` (global assigned to a set) is rejected, while the
 
   const boundedSets = new Set();
   for (let stmt of stripped.split(';')) {
@@ -913,6 +995,7 @@ export function createRadioProxyMiddleware({ fetchImpl = null, lookupImpl = look
       selected.push(station);
     };
 
+    // categories remain represented even when global click charts skew musical.
     for (const rows of resultSets.slice(1)) rows.slice(0, 45).forEach(take);
     resultSets.flat().sort((a, b) => b.clickCount - a.clickCount || a.name.localeCompare(b.name)).forEach(take);
     const timestamp = now();
@@ -1107,24 +1190,38 @@ const REALTIME_DEBUG_LOG_DIR = path.join(__dirname, '.gev-logs');
 const REALTIME_DEBUG_LOG_FILE = path.join(REALTIME_DEBUG_LOG_DIR, 'realtime-conversations.jsonl');
 const REALTIME_DEBUG_LOG_MAX_BYTES = 8 * 1024 * 1024;
 
+/**
+ * @type {ReturnType<typeof createAisStreamAdapter>|null}
+ * Module-lifetime: it owns the socket-generation namespace, which must never
+ * restart across a dev-server reload (see aisStreamAdapter.js ownership rules).
+ */
 let _aisAdapter = null;
-
+/** @type {{silenceWatch:boolean,reportMs:number,recycleMs:number,url:string}|null} */
 let _aisWatchdogPolicy = null;
-
+/** @type {number|null} */
 let _aisStreamTickTimer = null;
 
 let _aisNeedsRearm = false;
-
+/** @type {Function|null|undefined} `ws` constructor; null = unavailable, undefined = not yet probed. */
 let _aisWebSocketImpl;
-
+/** @type {Map<string,object>} */
 const _aisStreamVessels = new Map();
-
+/** @type {Map<string,object>} */
 const _aisStreamStatic = new Map();
-
+/** @type {Map<string,{lats:Float32Array,lons:Float32Array,times:Uint32Array,head:number,len:number}>} mmsi -> track ring buffer */
 const _aisStreamTracks = new Map();
-
+/** @type {Map<string,{lat:number,lon:number,epochSec:number}>} mmsi -> first fix awaiting second (lazy buffer allocation) */
 const _aisStreamTrackPending = new Map();
 
+/**
+ * Obtain a valid OpenSky OAuth2 bearer token, refreshing if needed.
+ *
+ * Uses the client_credentials grant against the OpenSky Keycloak realm.
+ * Concurrent callers share a single in-flight refresh promise so only
+ * one token request is issued at a time.
+ *
+ * @returns {Promise<string|null>} Bearer token string, or null if unavailable.
+ */
 async function getOpenSkyToken() {
   const now = Date.now();
 
@@ -1190,6 +1287,12 @@ async function getOpenSkyToken() {
   return _openskyTokenPromise;
 }
 
+/**
+ * Validate and normalize the OPENSKY_AUTH_MODE env value.
+ *
+ * @param {string} value - Raw env value (e.g. 'basic', 'oauth', 'auto', 'anon').
+ * @returns {string} One of the valid mode strings, or the default ('oauth').
+ */
 function normalizeOpenSkyAuthMode(value) {
   const raw = String(value || '').trim().toLowerCase();
   if (!raw) return OPENSKY_AUTH_MODE_DEFAULT;
@@ -1203,6 +1306,19 @@ function normalizeOpenSkyAuthMode(value) {
   return OPENSKY_AUTH_MODE_DEFAULT;
 }
 
+/**
+ * Build standard response headers for OpenSky proxy responses.
+ *
+ * Includes diagnostic X-OpenSky-* headers so the client can inspect
+ * cache hit/miss status and which auth mode was actually used.
+ *
+ * @param {object} opts
+ * @param {string} opts.cacheStatus - 'HIT', 'MISS', or 'STALE'.
+ * @param {string} opts.requestedMode - The auth mode the config requested.
+ * @param {string} opts.usedMode - The auth mode actually used for the upstream call.
+ * @param {string} opts.reason - Human-readable reason string for diagnostics.
+ * @returns {Record<string,string>} Header object.
+ */
 function buildOpenSkyHeaders({ cacheStatus, requestedMode, usedMode, reason, staleSeconds, retryAfterSeconds }) {
   const headers = {
     'Content-Type': 'application/json',
@@ -1218,6 +1334,16 @@ function buildOpenSkyHeaders({ cacheStatus, requestedMode, usedMode, reason, sta
   if (Number.isFinite(retryAfterSeconds)) headers['X-OpenSky-Retry-After-Seconds'] = String(Math.round(retryAfterSeconds));
   return headers;
 }
+
+/**
+ * Vite plugin: CelesTrak TLE proxy.
+ *
+ * CelesTrak does not send CORS headers, so this middleware fetches
+ * satellite TLE data server-side and forwards it to the browser.
+ * Upstream URL: https://celestrak.org/NORAD/elements/gp.php
+ *
+ * @returns {import('vite').Plugin}
+ */
 
 function celestrakProxy() {
   const TLE_TTL_MS = 6 * 3600_000;
@@ -1439,6 +1565,31 @@ function rocketLaunchesProxy() {
   };
 }
 
+/**
+ * TomTom traffic-flow vector-tile proxy with a daily budget governor.
+ *
+ * Upstream: https://api.tomtom.com/traffic/map/4/tile/flow/relative/{z}/{x}/{y}.pbf
+ * (style `relative`; the response is an UNCOMPRESSED Mapbox Vector Tile, layer
+ * "Traffic flow"). The key comes from TOMTOM_API_KEY server-side only — the
+ * browser fetches same-origin `/api/tomtom/flow/{z}/{x}/{y}.pbf`.
+ *
+ * Cache: memory + disk (.gev-cache/tomtom/), TTL 120 s (traffic is fresh
+ * data), single-flight per tile, serve-stale-on-failure — the celestrakProxy
+ * pattern. Cache hits never count against the budget.
+ *
+ * Budget governor (mirrors the OpenSky credit-governor philosophy — last-good
+ * data beats a dead layer): a persistent counter (.gev-cache/tomtom/budget.json,
+ * keyed by UTC date, reset on day change) counts upstream fetch attempts
+ * against a soft cap (TOMTOM_DAILY_TILE_BUDGET, default 40,000 of the free
+ * tier's ~50k/day). Over the cap the proxy serves stale tiles when available,
+ * else 429 {error:'budget'}.
+ *
+ * GET /api/tomtom/status → {hasKey, dailyCount, budget, date}. Keyless mode:
+ * status reports hasKey:false and the tile endpoint 503s {error:'no_key'}
+ * without touching upstream — the traffic layer then stays in simulation mode.
+ *
+ * @returns {import('vite').Plugin}
+ */
 function tomtomProxy() {
   const TILE_TTL_MS = 120_000;
   const CACHE_DIR = path.join(process.cwd(), '.gev-cache', 'tomtom');
@@ -1447,10 +1598,12 @@ function tomtomProxy() {
   const MEM_MAX_ENTRIES = 256;
   const UPSTREAM_TIMEOUT_MS = 15000;
 
+  /** @type {Map<string, {at:number, buf:Buffer}>} tile key `z/x/y` -> cached tile (kept past TTL for serve-stale). */
   const mem = new Map();
-
+  /** @type {Map<string, Promise<{at:number, buf:Buffer}|null>>} single-flight per tile. */
   const inflight = new Map();
 
+  /** @type {{date:string, count:number}|null} lazily-loaded persistent counter. */
   let budget = null;
   let budgetLoaded = false;
 
@@ -1635,6 +1788,28 @@ function tomtomProxy() {
   };
 }
 
+/**
+ * NASA FIRMS live active-fire proxy with a memory + disk cache.
+ * Upstream: https://firms.modaps.eosdis.nasa.gov/api/area/csv/{KEY}/{SOURCE}/world/2
+ *
+ * Merges three VIIRS NRT sources (NOAA-20, NOAA-21, Suomi-NPP — independent
+ * satellites, no cross-source dedup) fetched sequentially with `days=2`
+ * (`days=1` means "current UTC day", nearly empty just after 00:00Z) and
+ * clamps to the trailing 24 h via src/data/firmsCsv.js. FIRMS quota is
+ * 5,000 transactions / 10 min per MAP_KEY, so the cache is the point:
+ * TTL 30 min, single-flight refresh, serve-stale-on-failure, and a
+ * fresh-enough disk cache (.gev-cache/firms.json) prevents ANY upstream
+ * fetch across dev-server restarts. Pattern mirrors celestrakProxy.
+ *
+ * Routes:
+ *   GET /api/firms        → {fetchedAt, stale, ttlMs, sources, count, fires}
+ *   GET /api/firms/status → {hasKey, lastFetch, count, stale, ttlMs, transactions}
+ *
+ * Keyless (no FIRMS_MAP_KEY): /api/firms → 503 {error:'no_key'}; status →
+ * {hasKey:false}. Upstream is never touched without a key.
+ *
+ * @returns {import('vite').Plugin}
+ */
 function firmsProxy() {
   const TTL_MS = 30 * 60_000;
   const STATUS_TTL_MS = 5 * 60_000;
@@ -1642,13 +1817,14 @@ function firmsProxy() {
   const CACHE_DIR = path.join(process.cwd(), '.gev-cache');
   const CACHE_PATH = path.join(CACHE_DIR, 'firms.json');
 
+  /** @type {?{at: number, sources: Array<object>, fires: Array<object>}} */
   let mem = null;
   let diskChecked = false;
-
+  /** @type {?Promise<?{at: number, sources: Array<object>, fires: Array<object>}>} single-flight refresh */
   let inflight = null;
-
+  /** @type {?{at: number, transactions: ?{used: number, limit: number}}} mapkey_status cache */
   let statusCache = null;
-
+  /** @type {?Promise<?{used: number, limit: number}>} */
   let statusInflight = null;
 
   const mapKey = () => String(process.env.FIRMS_MAP_KEY || '').trim();
@@ -1822,8 +1998,9 @@ function terrainHeightsProxy() {
   const UPSTREAM_CHUNK = 256;
   const MAX_POINTS = 2000;
 
+  /** @type {Map<string, {at:number, result:object}>} keyed by canonical 5dp lon/lat. */
   const mem = new Map();
-
+  /** @type {Map<string, Promise<Array<object>>>} single-flight per missing-point subset. */
   const inflight = new Map();
   let diskLoaded = false;
   let diskDirty = false;
@@ -1873,6 +2050,15 @@ function terrainHeightsProxy() {
     }, 15_000).unref?.();
   }
 
+  /**
+   * Fetch all missing chunks sequentially (upstream caps each call at 256).
+   *
+   * The first try keeps its empirically required 30s timeout; network errors,
+   * 429, and 5xx receive up to three jittered retries sharing a 10s added-time
+   * budget, with Retry-After honored within that bound.
+   * @param {Array<[number, number]>} points
+   * @returns {Promise<Array<object>>}
+   */
   async function fetchUpstreamAll(points) {
     const results = [];
     for (let i = 0; i < points.length; i += UPSTREAM_CHUNK) {
@@ -2055,6 +2241,15 @@ function adsbdbProxy() {
   };
 }
 
+/**
+ * Detect whether an Overpass API response body indicates rate-limiting.
+ *
+ * Checks for known rate-limit phrases in the body text regardless of
+ * HTTP status code, since some mirrors return 200 with an error payload.
+ *
+ * @param {string} bodyText - Upstream response body.
+ * @returns {boolean} True if the body looks rate-limited.
+ */
 function overpassLooksRateLimited(bodyText) {
   const text = String(bodyText || '').toLowerCase();
   return text.includes('rate_limited')
@@ -2078,6 +2273,13 @@ function trimOverpassCache() {
   }
 }
 
+/**
+ * Write a completed Overpass payload to the HTTP response.
+ *
+ * @param {import('http').ServerResponse} res - Node HTTP response.
+ * @param {{status:number,body:string,contentType:string,endpoint:string}} payload
+ * @param {string} [cacheStatus='MISS'] - 'HIT', 'MISS', or 'INFLIGHT'.
+ */
 function sendOverpassResponse(res, payload, cacheStatus = 'MISS') {
   res.writeHead(payload.status, {
     'Content-Type': payload.contentType || 'application/json',
@@ -2088,6 +2290,15 @@ function sendOverpassResponse(res, payload, cacheStatus = 'MISS') {
   res.end(payload.body || '');
 }
 
+/**
+ * True only for an upstream response that is actually Overpass data.
+ *
+ * The proxy caches on this and serves stale on its negation, so the two
+ * decisions cannot drift apart: a payload that is not data must never be
+ * written to the cache and must always be eligible for a stale replacement.
+ * @param {{status: number, rateLimited?: boolean, runtimeError?: boolean}} payload
+ * @returns {boolean}
+ */
 export function overpassPayloadIsData(payload) {
   const status = Number(payload?.status);
   return Number.isFinite(status)
@@ -2096,6 +2307,15 @@ export function overpassPayloadIsData(payload) {
     && !payload.runtimeError;
 }
 
+/**
+ * Try each mirror once, retaining response-size and per-mirror timeout caps.
+ * Refusals and body-level failures rotate; total failure returns the last
+ * rate-limit payload, otherwise the first refusal, or throws a network error.
+ * @param {string} body URL-encoded Overpass QL query body.
+ * @param {number} [maxResponseBytes] Endpoint-specific response cap.
+ * @param {object} [options] Server-only endpoint and I/O overrides for tests.
+ * @returns {Promise<{status:number,body:string,contentType:string,endpoint:string,rateLimited:boolean}>}
+ */
 export async function fetchOverpassPayload(body, maxResponseBytes = OVERPASS_MAX_RESPONSE_BYTES, {
   endpoints = OVERPASS_UPSTREAMS,
   fetchImpl = fetch,
@@ -2165,6 +2385,17 @@ export async function fetchOverpassPayload(body, maxResponseBytes = OVERPASS_MAX
   throw lastError || new Error('All Overpass upstreams failed');
 }
 
+/**
+ * Vite plugin: Overpass API proxy with response caching and request coalescing.
+ *
+ * Accepts POST requests at /api/overpass, normalizes the query body for
+ * cache keying, and fans out to multiple Overpass mirrors with per-upstream
+ * timeout and rate-limit detection. Successful responses are cached for
+ * OVERPASS_CACHE_MS. Concurrent identical queries share a single upstream
+ * request via the in-flight map.
+ *
+ * @returns {import('vite').Plugin}
+ */
 function overpassProxy() {
   return {
     name: 'overpass-proxy',
@@ -2195,6 +2426,8 @@ function overpassProxy() {
             res.end(JSON.stringify({ error: 'Missing Overpass query body' }));
             return;
           }
+
+          // Validate + clamp the QL: reject unbounded/global queries and cap the
 
           const sanitized = sanitizeOverpassBody(body);
           if (!sanitized.ok) {
@@ -2470,6 +2703,21 @@ function openSkySourceIsStale(sourceEpochMs, now = Date.now()) {
     && now - sourceEpochMs > OPENSKY_SOURCE_STALE_MS;
 }
 
+/**
+ * Vite plugin: OpenSky Network proxy with multi-mode auth and response caching.
+ *
+ * Supports four auth modes controlled by OPENSKY_AUTH_MODE env:
+ *   - 'oauth'  (default) — client_credentials bearer token
+ *   - 'basic'  — HTTP Basic with OPENSKY_USERNAME / OPENSKY_PASSWORD
+ *   - 'auto'   — try OAuth first, fall back to Basic, then anon
+ *   - 'anon'   — no credentials
+ *
+ * Successful responses are cached for OPENSKY_CACHE_MS (~9 s). On
+ * upstream failure the proxy serves a stale cached response if available, or
+ * a bounded 250 nm adsb.lol point snapshot around the current view anchor.
+ *
+ * @returns {import('vite').Plugin}
+ */
 function openSkyProxy() {
   return {
     name: 'opensky-proxy',
@@ -2594,6 +2842,7 @@ function openSkyProxy() {
               'opensky_snapshot_stale_regional_fallback',
             )
           ) {
+            // Keep the last global snapshot available as a fail-soft cache,
 
             _openskyCacheBody = body;
             _openskyCacheStatus = upstream.status;
@@ -2742,6 +2991,14 @@ function openSkyProxy() {
   };
 }
 
+/**
+ * Check whether a hostname is in the GBFS allowlist.
+ *
+ * Also accepts any subdomain of publicbikesystem.net.
+ *
+ * @param {string} hostname
+ * @returns {boolean}
+ */
 function isAllowedGbfsHost(hostname) {
   const host = String(hostname || '').trim().toLowerCase();
   if (!host) return false;
@@ -2749,10 +3006,25 @@ function isAllowedGbfsHost(hostname) {
   return host.endsWith('.publicbikesystem.net');
 }
 
+/**
+ * Only allow station_information.json and station_status.json endpoints.
+ *
+ * @param {string} pathname
+ * @returns {boolean}
+ */
 function isAllowedGbfsPath(pathname) {
   return /\/station_(information|status)\.json$/i.test(String(pathname || ''));
 }
 
+/**
+ * Return an appropriate Cache-Control header for a GBFS endpoint.
+ *
+ * station_information is semi-static (5 min cache); station_status is
+ * real-time (no-store).
+ *
+ * @param {string} pathname
+ * @returns {string} Cache-Control header value.
+ */
 function gbfsCacheControl(pathname) {
   if (/\/station_information\.json$/i.test(String(pathname || ''))) {
     return 'public, max-age=300';
@@ -2760,6 +3032,16 @@ function gbfsCacheControl(pathname) {
   return 'no-store';
 }
 
+/**
+ * Vite plugin: GBFS bike-share proxy with host allowlisting and size limits.
+ *
+ * Accepts GET /api/gbfs/<encoded-upstream-URL> and proxies the request
+ * to the upstream GBFS provider. Validates hostname against an allowlist,
+ * restricts to station_information/station_status paths, enforces HTTPS,
+ * and caps response body at 5 MB.
+ *
+ * @returns {import('vite').Plugin}
+ */
 function gbfsProxy() {
   return {
     name: 'gbfs-proxy',
@@ -2868,6 +3150,13 @@ function gbfsProxy() {
   };
 }
 
+/**
+ * FNV-1a 32-bit hash of a string, used to derive deterministic pseudo-random
+ * values (e.g. hue for synthetic SVG billboards, fallback heading angles).
+ *
+ * @param {string} text
+ * @returns {number} Unsigned 32-bit hash.
+ */
 function hashSeed(text) {
   let h = 2166136261 >>> 0;
   for (let i = 0; i < text.length; i++) {
@@ -2877,6 +3166,12 @@ function hashSeed(text) {
   return h >>> 0;
 }
 
+/**
+ * Escape special XML/HTML characters for safe embedding in SVG text nodes.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
 function escapeXml(text) {
   return String(text || '')
     .replace(/&/g, '&amp;')
@@ -2886,6 +3181,13 @@ function escapeXml(text) {
     .replace(/'/g, '&#39;');
 }
 
+/**
+ * Canonicalize a CCTV feed type string to one of:
+ * 'image', 'mjpeg', 'mp4', 'webm', 'hls', or pass-through.
+ *
+ * @param {string} value - Raw feed type (e.g. 'jpeg', 'mjpg', 'video', 'stream').
+ * @returns {string} Normalized feed type.
+ */
 function normalizeFeedType(value) {
   const raw = String(value || '').trim().toLowerCase();
   if (!raw) return 'image';
@@ -2896,6 +3198,12 @@ function normalizeFeedType(value) {
   return raw;
 }
 
+/**
+ * Check whether a normalized feed type represents streaming video.
+ *
+ * @param {string} feedType
+ * @returns {boolean}
+ */
 function isVideoFeedType(feedType) {
   return feedType === 'mp4' || feedType === 'webm' || feedType === 'hls';
 }
@@ -2905,7 +3213,7 @@ const DEFAULT_CCTV_SOURCE_FILE = 'config/cctv_sources.austin.json';
 const DEFAULT_AUSTIN_ROWS_URL = 'https://data.austintexas.gov/api/views/b4k4-adkb/rows.json?accessType=DOWNLOAD';
 
 const DEFAULT_AUSTIN_MAX_SOURCES = 250;
-
+/** Global cap on total CCTV sources served by the proxy. */
 const DEFAULT_CCTV_MAX_SOURCES = 900;
 
 const AUSTIN_DOWNTOWN = { lat: 30.2672, lon: -97.7431 };
@@ -2933,18 +3241,32 @@ const CCTV_SOURCE_CACHE_MS = 15 * 60 * 1000;
 const CCTV_SOURCE_FETCH_TIMEOUT_MS = 15 * 1000;
 
 export const CCTV_FRAME_FETCH_TIMEOUT_MS = 8 * 1000;
-
+/** @type {Array<object>} Cached merged + normalized CCTV source list. */
 let _cctvSourceCache = [];
-
+/** @type {number} Epoch-ms when the source cache was last refreshed. */
 let _cctvSourceCacheAt = 0;
-
+/** @type {Promise<Array<object>>|null} In-flight refresh, shared by concurrent
+ * callers so a post-TTL burst launches ONE refetch, not one per request. */
 let _cctvSourceInflight = null;
 
+/**
+ * Coerce a value to a finite number, returning fallback if NaN/Infinity.
+ *
+ * @param {*} value
+ * @param {number} [fallback=NaN]
+ * @returns {number}
+ */
 function toFiniteNumber(value, fallback = NaN) {
   const num = Number(value);
   return Number.isFinite(num) ? num : fallback;
 }
 
+/**
+ * Normalize a column/field name to a lowercase snake_case key.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
 function normalizeKey(text) {
   return String(text || '')
     .trim()
@@ -2953,6 +3275,11 @@ function normalizeKey(text) {
     .replace(/^_+|_+$/g, '');
 }
 
+/**
+ * Load CCTV sources from a local JSON file (CCTV_SOURCES_FILE env or default).
+ *
+ * @returns {Array<object>} Array of raw source objects, or [] on error.
+ */
 function loadSourcesFromFile() {
   const sourceFile = process.env.CCTV_SOURCES_FILE || DEFAULT_CCTV_SOURCE_FILE;
   const resolved = path.isAbsolute(sourceFile)
@@ -2969,6 +3296,11 @@ function loadSourcesFromFile() {
   }
 }
 
+/**
+ * Load CCTV sources from the CCTV_SOURCES_JSON env variable (inline JSON).
+ *
+ * @returns {Array<object>} Array of raw source objects, or [] if unset/invalid.
+ */
 function loadSourcesFromEnv() {
   const raw = process.env.CCTV_SOURCES_JSON;
   if (!raw) return [];
@@ -2980,6 +3312,14 @@ function loadSourcesFromEnv() {
   }
 }
 
+/**
+ * Parse a WKT POINT string (e.g. "POINT(-97.74 30.27)") into lat/lon.
+ *
+ * WKT uses (lon lat) order; returned object uses {lat, lon}.
+ *
+ * @param {string} value
+ * @returns {{lat:number, lon:number}}
+ */
 function parsePointString(value) {
   const match = String(value || '').match(/POINT\s*\(\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*\)/i);
   if (!match) return { lat: NaN, lon: NaN };
@@ -2989,6 +3329,15 @@ function parsePointString(value) {
   };
 }
 
+/**
+ * Extract lat/lon from a variety of coordinate representations.
+ *
+ * Handles WKT POINT strings, and objects with latitude/lat/y or
+ * longitude/lon/lng/x properties (various casing).
+ *
+ * @param {string|object|null} value
+ * @returns {{lat:number, lon:number}}
+ */
 function coerceLatLon(value) {
   if (!value) return { lat: NaN, lon: NaN };
 
@@ -3011,6 +3360,16 @@ function coerceLatLon(value) {
   return { lat, lon };
 }
 
+/**
+ * Extract geographic coordinates from an Austin Open Data camera record.
+ *
+ * Tries several candidate fields (location, coordinates, the_geom,
+ * point, geocoded_column) via coerceLatLon, then falls back to
+ * explicit latitude/longitude scalar fields.
+ *
+ * @param {object} record - Flattened camera record.
+ * @returns {{lat:number, lon:number}}
+ */
 function extractAustinCoords(record) {
   const candidates = [
     record.location,
@@ -3035,6 +3394,15 @@ function extractAustinCoords(record) {
   return { lat, lon };
 }
 
+/**
+ * Extract a numeric camera ID from an Austin Open Data record.
+ *
+ * Tries well-known field names first, then scans any field whose key
+ * contains "camera"/"cam"/"device" + "id".
+ *
+ * @param {object} record - Flattened camera record.
+ * @returns {string} Numeric ID string, or '' if none found.
+ */
 function extractAustinCameraId(record) {
   const preferredKeys = [
     'camera_id',
@@ -3063,6 +3431,13 @@ function extractAustinCameraId(record) {
   return '';
 }
 
+/**
+ * Extract a human-readable camera name from an Austin record.
+ *
+ * @param {object} record - Flattened camera record.
+ * @param {string} cameraId - Fallback identifier if no name field found.
+ * @returns {string}
+ */
 function extractAustinName(record, cameraId) {
   const preferredKeys = [
     'camera_name',
@@ -3082,6 +3457,15 @@ function extractAustinName(record, cameraId) {
   return `Austin Camera ${cameraId}`;
 }
 
+/**
+ * Extract camera heading (compass bearing) from an Austin record.
+ *
+ * Tries explicit numeric heading fields first, then direction-keyword
+ * fields, then infers from the camera name/description text.
+ *
+ * @param {object} record - Flattened camera record.
+ * @returns {number} Heading in degrees [0..360), or NaN if unknown.
+ */
 function extractAustinHeading(record) {
   const direct = toFiniteNumber(record.heading_deg ?? record.heading ?? record.bearing, NaN);
   if (Number.isFinite(direct)) return ((direct % 360) + 360) % 360;
@@ -3107,15 +3491,37 @@ function extractAustinHeading(record) {
   return NaN;
 }
 
+/**
+ * Bounding-box sanity check: is this coordinate plausibly in the Austin metro area?
+ *
+ * @param {number} lat
+ * @param {number} lon
+ * @returns {boolean}
+ */
 function isLikelyAustinCoordinate(lat, lon) {
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
   return lat >= 30.02 && lat <= 30.58 && lon >= -98.12 && lon <= -97.40;
 }
 
+/**
+ * Derive a deterministic fallback heading from a camera ID hash.
+ *
+ * Produces one of 16 evenly-spaced compass directions (0, 22.5, 45, ...).
+ *
+ * @param {string} cameraId
+ * @returns {number} Heading in degrees [0..360).
+ */
 function fallbackHeadingFromId(cameraId) {
   return (hashSeed(String(cameraId)) % 16) * 22.5;
 }
 
+/**
+ * Convert a Socrata rows.json array row into a keyed object using column metadata.
+ *
+ * @param {Array} row - Array of cell values from the Socrata payload.
+ * @param {Array<{fieldName?:string, name?:string}>} columns - Column descriptors.
+ * @returns {object} Keyed record with normalized snake_case keys.
+ */
 function rowArrayToObject(row, columns) {
   const record = {};
   for (let idx = 0; idx < columns.length; idx++) {
@@ -3127,6 +3533,15 @@ function rowArrayToObject(row, columns) {
   return record;
 }
 
+/**
+ * Haversine great-circle distance between two WGS-84 points.
+ *
+ * @param {number} lat1 - Latitude of point A (degrees).
+ * @param {number} lon1 - Longitude of point A (degrees).
+ * @param {number} lat2 - Latitude of point B (degrees).
+ * @param {number} lon2 - Longitude of point B (degrees).
+ * @returns {number} Distance in kilometers.
+ */
 function haversineKm(lat1, lon1, lat2, lon2) {
   const toRad = (value) => value * Math.PI / 180;
   const dLat = toRad(lat2 - lat1);
@@ -3136,6 +3551,18 @@ function haversineKm(lat1, lon1, lat2, lon2) {
   return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+/**
+ * Distance-prioritizes cameras to a cap: keeps the maxCount cameras closest
+ * to ANY of the given anchor points (min distance over anchors), tie-broken
+ * by original array order. Used by every live source pack (Austin: one
+ * downtown anchor; Caltrans: one anchor per major CA metro; TfL: central
+ * London) so a cap always keeps the densest, most interesting cores.
+ *
+ * @param {Array<object>} cameras - Normalized camera source objects.
+ * @param {number} maxCount - Cap (<=0 or >= length disables).
+ * @param {Array<{lat:number,lon:number}>} anchors - At least one anchor.
+ * @returns {Array<object>} Capped, priority-ordered camera list.
+ */
 function prioritizeSources(cameras, maxCount, anchors) {
   const list = Array.isArray(cameras) ? cameras : [];
   const anchorList = (Array.isArray(anchors) ? anchors : []).filter(
@@ -3162,6 +3589,16 @@ function prioritizeSources(cameras, maxCount, anchors) {
   return scored.slice(0, maxCount).map((entry) => entry.camera);
 }
 
+/**
+ * Fetch and parse Austin traffic camera records from the city Open Data portal.
+ *
+ * Downloads the Socrata rows.json payload, converts each row to a keyed
+ * record, extracts camera ID / coords / heading / name, validates against
+ * the Austin bounding box, deduplicates by ID, then distance-prioritizes
+ * to stay within CCTV_AUSTIN_MAX_SOURCES.
+ *
+ * @returns {Promise<Array<object>>} Normalized camera source objects.
+ */
 async function loadAustinSourcesFromOpenData() {
   const endpoint = process.env.CCTV_AUSTIN_ROWS_URL || DEFAULT_AUSTIN_ROWS_URL;
   try {
@@ -3231,6 +3668,17 @@ async function loadAustinSourcesFromOpenData() {
   }
 }
 
+/**
+ * Fetch Caltrans CCTV cameras for the configured districts (CCTV_CALTRANS_DISTRICTS,
+ * comma-separated 1..12; empty string disables the pack). One official JSON feed per
+ * district, identical schema statewide; keyless. Only inService cameras with finite
+ * coords and a cwwp2.dot.ca.gov https image URL are kept (the image-URL origin check
+ * is defense-in-depth: the proxy only ever fetches catalog URLs, and this pins the
+ * catalog to the official host). Districts fetch in parallel and fail independently
+ * (Promise.allSettled) — one district outage never darkens the others.
+ *
+ * @returns {Promise<Array<object>>} Normalized camera source objects.
+ */
 async function loadCaltransSourcesFromOpenData() {
   const districtsRaw = process.env.CCTV_CALTRANS_DISTRICTS ?? DEFAULT_CALTRANS_DISTRICTS;
   const districts = String(districtsRaw)
@@ -3313,6 +3761,16 @@ async function loadCaltransSourcesFromOpenData() {
   return prioritized;
 }
 
+/**
+ * Fetch TfL JamCams (London). Keyless: the optional TFL_APP_KEY only raises the
+ * list-endpoint rate limit (frames come from TfL's public S3 bucket, which is not
+ * rate-limited); the 15-min source cache keeps list hits far below anonymous
+ * limits anyway. Only `available === "true"` cameras with finite coords and an
+ * image URL on the official bucket are kept. Attribution: "Powered by TfL Open
+ * Data" (registered in src/data/dataCredits.js).
+ *
+ * @returns {Promise<Array<object>>} Normalized camera source objects.
+ */
 async function loadTflSourcesFromOpenData() {
   try {
     const appKey = String(process.env.TFL_APP_KEY || '').trim();
@@ -3377,6 +3835,12 @@ async function loadTflSourcesFromOpenData() {
   }
 }
 
+/**
+ * Normalize a raw CCTV source item into a canonical shape with safe defaults.
+ *
+ * @param {object} item - Raw source from file, env, or Austin Open Data.
+ * @returns {object} Normalized source with all expected fields populated.
+ */
 function normalizeSourceItem(item) {
   return {
     id: String(item.id || '').trim(),
@@ -3399,10 +3863,21 @@ function normalizeSourceItem(item) {
     license: String(item.license || item.licenseNote || ''),
     sourceKind: String(item.sourceKind || item.kind || 'configured'),
 
+    // global constraints — nothing else in this file changes): hand-authored
+
     poseSource: item.poseSource === 'curated' ? 'curated' : undefined,
   };
 }
 
+/**
+ * Assemble and cache the merged CCTV source list.
+ *
+ * Merges sources from three origins (Austin Open Data, local file,
+ * env variable), deduplicates by ID, applies the global max cap, and
+ * caches for CCTV_SOURCE_CACHE_MS.
+ *
+ * @returns {Promise<Array<object>>} Deduplicated, capped source list.
+ */
 async function getCctvSources() {
   const now = Date.now();
   if (_cctvSourceCache.length && now - _cctvSourceCacheAt <= CCTV_SOURCE_CACHE_MS) {
@@ -3414,6 +3889,13 @@ async function getCctvSources() {
   return _cctvSourceInflight;
 }
 
+/**
+ * Assemble and cache the merged CCTV source list from file/env + live packs.
+ * Always resolves (loaders self-catch to []); on a fully-empty refresh with a
+ * good prior catalog it serves stale rather than blanking the CCTV layer.
+ *
+ * @returns {Promise<Array<object>>} Deduplicated, capped source list.
+ */
 async function refreshCctvSources() {
   const fromFile = loadSourcesFromFile();
   const fromEnv = loadSourcesFromEnv();
@@ -3465,6 +3947,21 @@ async function refreshCctvSources() {
   return _cctvSourceCache;
 }
 
+/**
+ * Generate a synthetic SVG billboard image for a CCTV camera placeholder.
+ *
+ * Produces a 960x540 SVG with a deterministic gradient (hue derived from
+ * camera ID hash), scanline overlay, HUD-style grid, and text labels
+ * showing camera name, city, ID, status, and current timestamp. Used
+ * when no upstream image or Street View fallback is available.
+ *
+ * @param {object} opts
+ * @param {string} opts.cameraId
+ * @param {string} opts.label
+ * @param {string} [opts.city]
+ * @param {string} [opts.status]
+ * @returns {string} SVG markup string.
+ */
 function buildSyntheticCctvSvg({ cameraId, label, city, status }) {
   const seed = hashSeed(`${cameraId}:${label}:${city}`);
   const hue = seed % 360;
@@ -3517,6 +4014,14 @@ function buildSyntheticCctvSvg({ cameraId, label, city, status }) {
 </svg>`.trim();
 }
 
+/**
+ * Coerce a fetch() response body to a Node.js Readable stream.
+ *
+ * Handles both Node-native streams (.pipe) and web ReadableStreams (.getReader).
+ *
+ * @param {ReadableStream|NodeJS.ReadableStream|null} body
+ * @returns {import('stream').Readable|null}
+ */
 function toReadable(body) {
   if (!body) return null;
   if (typeof body.pipe === 'function') return body;
@@ -3526,6 +4031,27 @@ function toReadable(body) {
   return null;
 }
 
+/**
+ * Pipe an upstream fetch Response (image or video) to the client HTTP response.
+ *
+ * Forwards Content-Type, Content-Length, Content-Range, Accept-Ranges, and
+ * Cache-Control headers from the upstream. Falls back to buffered arrayBuffer
+ * if the body is not streamable.
+ *
+ * @param {import('http').ServerResponse} res
+ * @param {Response} upstream - fetch() Response object.
+ * @param {object} [opts]
+ * @param {string} [opts.sourceHeader='upstream'] - Value for X-CCTV-Source header.
+ */
+/**
+ * Read a fetch Response body as text while enforcing a hard byte cap during
+ * the read — so a malicious or buggy upstream that streams an unbounded body
+ * (no/oversized Content-Length, chunked) can't OOM the proxy. Returns
+ * { tooLarge, text }. Cancels the stream as soon as the cap is crossed.
+ * @param {Response} upstream - fetch() response.
+ * @param {number} maxBytes - hard ceiling on decoded bytes.
+ * @returns {Promise<{tooLarge: boolean, text: string}>}
+ */
 async function readCappedResponseText(upstream, maxBytes) {
   const declared = Number(upstream.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) {
@@ -3589,6 +4115,19 @@ async function proxyMediaResponse(res, upstream, { sourceHeader = 'upstream' } =
   stream.pipe(res);
 }
 
+/**
+ * Fetch one upstream CCTV image within the frame-refresh budget.
+ *
+ * A timeout is treated like every other upstream miss so the caller can
+ * continue through the Street View and synthetic fallback chain. `fetchImpl`
+ * and `timeoutMs` are injectable only to keep the timeout contract unit-testable.
+ *
+ * @param {string} url - Server-registered upstream image URL.
+ * @param {object} [options]
+ * @param {typeof fetch} [options.fetchImpl=fetch] - Fetch implementation.
+ * @param {number} [options.timeoutMs=CCTV_FRAME_FETCH_TIMEOUT_MS] - Abort timeout.
+ * @returns {Promise<{ok:true,body:Buffer,contentType:string}|null>}
+ */
 export async function fetchCctvImageFromUpstream(url, {
   fetchImpl = fetch,
   timeoutMs = CCTV_FRAME_FETCH_TIMEOUT_MS,
@@ -3617,8 +4156,21 @@ export async function fetchCctvImageFromUpstream(url, {
   }
 }
 
+/**
+ * Vite plugin: CCTV camera proxy with source registry, frame/media serving,
+ * fallback chain (upstream -> Street View -> synthetic SVG), and health tracking.
+ *
+ * Endpoints:
+ *   GET /api/cctv/sources        — list all registered camera sources
+ *   GET /api/cctv/health         — per-camera health/status report
+ *   GET /api/cctv/stream/:id     — stream info (feedType, URLs) for a camera
+ *   GET /api/cctv/media/:id      — proxy live video/image media from upstream
+ *   GET /api/cctv/frame/:id      — single frame with fallback chain
+ *
+ * @returns {import('vite').Plugin}
+ */
 function cctvProxy() {
-
+  /** @type {Map<string,{id:string,status:string,sourceKind:string,label:string,message:string,updatedAt:number}>} */
   const health = new Map();
 
   const HEALTH_MAX_ENTRIES = 1200;
@@ -3894,10 +4446,18 @@ function cctvProxy() {
   };
 }
 
+/**
+ * Vite plugin: adsb.lol military aircraft proxy with 12 s response cache.
+ *
+ * Proxies GET /api/adsblol/mil to https://api.adsb.lol/v2/mil. On upstream
+ * failure, serves a stale cached response if one exists.
+ *
+ * @returns {import('vite').Plugin}
+ */
 function adsbLolProxy() {
-
+  /** @type {string|null} Cached upstream JSON body. */
   let _cache = null;
-
+  /** @type {number} Epoch-ms when the cache was populated. */
   let _cacheAt = 0;
 
   const CACHE_MS = 12000;
@@ -4018,7 +4578,7 @@ function trackBackfillProxies() {
   const TRACK_CACHE_MS = 60000;
   const TRACK_CACHE_MAX = 200;
   const RESPONSE_CAP_BYTES = 5 * 1024 * 1024;
-
+  /** @type {Map<string, {at:number,status:number,body:string}>} */
   const cache = new Map();
 
   function cachePut(key, entry) {
@@ -5286,6 +5846,21 @@ const GEV_REALTIME_TOOLS = [
   },
 ];
 
+/**
+ * Load the `ws` constructor once.
+ *
+ * Node's built-in WebSocket cannot be used here: it has no terminate(), and
+ * its close() waits forever for a close frame a black-holed peer never sends
+ * (verified in src/data/aisWatchdogTransport.test.mjs). A socket parked in
+ * CLOSING keeps holding AISStream's single per-key connection, which is how
+ * the reverted watchdog wedged.
+ *
+ * Loaded lazily rather than imported at the top of this file so a missing
+ * optional dependency degrades the vessel feed honestly instead of breaking
+ * the whole dev server and build.
+ *
+ * @returns {Function|null}
+ */
 function aisWebSocketImpl() {
   if (_aisWebSocketImpl !== undefined) return _aisWebSocketImpl;
   try {
@@ -5413,6 +5988,17 @@ function aisStreamSubscription() {
   };
 }
 
+/**
+ * Store one parsed AIS envelope.
+ *
+ * The return value is the feed's ONLY liveness proof, so it is true strictly
+ * when the envelope carried a real AIS record. Malformed frames and error
+ * envelopes never reach here — the adapter classifies those — and a JSON
+ * object without an MMSI proves nothing about the feed.
+ *
+ * @param {Object} envelope Parsed, non-error AIS envelope.
+ * @returns {boolean} True when an AIS record was recognised.
+ */
 function ingestAisStreamEnvelope(envelope) {
 
   if (!isRecognizedAisEnvelope(envelope)) return false;
@@ -5507,6 +6093,10 @@ function writeAisTrackSample(track, lat, lon, epochSec) {
   track.len = Math.min(track.len + 1, AIS_TRACK_SAMPLES);
 }
 
+/**
+ * Reads a vessel's accumulated track in chronological order.
+ * @returns {Array<{lat:number,lon:number,t:number}>}
+ */
 function readAisTrack(mmsi) {
   const track = _aisStreamTracks.get(mmsi);
   if (!track || !track.len) return [];
@@ -5590,6 +6180,8 @@ function newestAisPositionAt(rows) {
   return rows[0]?.last_position_UTC || null;
 }
 
+// the browser. It returns only allow-listed mapped context and rejects global,
+
 const MILITARY_INSTALLATION_CACHE_MS = 5 * 60_000;
 const MILITARY_INSTALLATION_STALE_MS = 60 * 60_000;
 const MILITARY_INSTALLATION_MAX_CACHE = 80;
@@ -5605,6 +6197,12 @@ const MILITARY_INSTALLATION_BBOX_STEP_DEG = 0.05;
 const _militaryInstallationCache = new Map();
 const _militaryInstallationInFlight = new Map();
 
+/**
+ * Snap a request bbox outward onto the shared installation cache grid.
+ * @param {{south:number, west:number, north:number, east:number}} box
+ * @param {number} [stepDeg]
+ * @returns {{south:number, west:number, north:number, east:number}}
+ */
 export function quantizeMilitaryInstallationBox(box, stepDeg = MILITARY_INSTALLATION_BBOX_STEP_DEG) {
 
   const snap = (value, grow) => {
@@ -5619,12 +6217,42 @@ export function quantizeMilitaryInstallationBox(box, stepDeg = MILITARY_INSTALLA
   };
 }
 
+/**
+ * Stable disk/memory cache key for an installation bbox.
+ *
+ * The key's precision must match the precision of the bounds the QUERY uses, or
+ * two different queries collide on one entry. Snapped boxes live on a 0.05 deg
+ * grid, so 3 decimals is exact for them; an `exact=1` request carries the raw
+ * viewport at 5 decimals and must be keyed at 5, otherwise two nearby exact
+ * viewports would share an answer and the second would be missing the edge
+ * strip it just exposed.
+ * @param {{south:number, west:number, north:number, east:number}} box
+ * @param {number} [decimals]
+ */
 export function militaryInstallationCacheKey(box, decimals = 3) {
   return [box.south, box.west, box.north, box.east]
     .map((value) => value.toFixed(decimals))
     .join(',');
 }
 
+/**
+ * Resolve the READ tiers for one installation request, in order: fresh memory,
+ * then disk. Returns UPSTREAM when neither can answer.
+ *
+ * Disk is skipped while a request for this key is already in flight — the
+ * caller joins that instead of paying a read. Exported so the tier ORDER is
+ * testable against a real temp directory without a Vite server, mirroring
+ * resolveOverpassPreflight.
+ *
+ * @param {object} options
+ * @param {string} options.cacheKey
+ * @param {Map<string, {payload: object, cachedAt: number}>} options.memoryCache
+ * @param {Map<string, Promise>} options.inFlight
+ * @param {() => Promise<?{payload: object, cachedAt: number}>} options.readDisk
+ * @param {number} [options.now]
+ * @param {number} [options.cacheMs]
+ * @returns {Promise<{source: 'HIT'|'DISK'|'UPSTREAM', entry: ?object}>}
+ */
 export async function resolveMilitaryInstallationTier({
   cacheKey,
   memoryCache,
@@ -5640,6 +6268,18 @@ export async function resolveMilitaryInstallationTier({
   return disk ? { source: 'DISK', entry: disk } : { source: 'UPSTREAM', entry: null };
 }
 
+/**
+ * Bring a stored installation entry up to the current payload shape.
+ *
+ * Entries written before the saturation guard shipped carry no `saturated`
+ * field, and the disk TTL is 30 DAYS — so without this a cached, truncated
+ * 700-element snapped response would keep skipping the exact-viewport retry for
+ * a month, quietly starving in-view sites. Saturation is DERIVED from the
+ * element count rather than invalidating those entries, so warm caches survive
+ * the upgrade.
+ * @param {?{payload: object, cachedAt: number}} entry
+ * @returns {?{payload: object, cachedAt: number}}
+ */
 export function migrateMilitaryInstallationEntry(entry) {
   if (!entry?.payload || typeof entry.payload.saturated === 'boolean') return entry;
   const elements = Array.isArray(entry.payload.elements) ? entry.payload.elements : [];
@@ -5665,6 +6305,11 @@ export function militaryInstallationDiskPath(cacheKey, dir = MILITARY_INSTALLATI
   return path.join(dir, `${createHash('sha1').update(cacheKey).digest('hex')}.json`);
 }
 
+/**
+ * Read a disk-cached installation entry. maxAgeMs Infinity = any age (the
+ * serve-stale path when Overpass is down).
+ * @returns {Promise<?{payload: object, cachedAt: number}>}
+ */
 export async function readMilitaryInstallationDisk(
   cacheKey,
   maxAgeMs,
@@ -5679,6 +6324,13 @@ export async function readMilitaryInstallationDisk(
   }
 }
 
+/**
+ * Persist one installation payload ATOMICALLY: serialize to a temp sibling,
+ * then rename over the target. A crash or a full disk mid-write leaves the
+ * PREVIOUS entry intact — an in-place overwrite would shred the last-good copy
+ * and take serve-stale down with it, exactly when it is needed most.
+ * @returns {Promise<boolean>} Whether the entry landed.
+ */
 export async function writeMilitaryInstallationDisk(
   cacheKey,
   entry,

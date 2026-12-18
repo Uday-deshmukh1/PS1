@@ -1,4 +1,90 @@
-
+/**
+ * qa-height-datum.mjs — height/vertical-datum fix numeric proof harness
+ * (docs/plans/2026-07-05-entity-height-datum-fix.md Task 8).
+ *
+ * Scaffold reused verbatim from qa-cctv-v2.mjs: the puppeteer launcher
+ * (Chrome executable discovery, headless flags), `QA_BASE_URL` env,
+ * `record()`/tally pattern, and the Google-Maps-key-injection dev-server
+ * recipe documented in its header comment. See that file for the reasoning
+ * behind the launch flags and the SwiftShader caveats they share.
+ *
+ * Unlike qa-cctv-v2 (frustum GEOMETRY / raycast-count invariants), this
+ * harness asserts NUMBERS: ground heights, altitudes, and terrain-provider
+ * identity. Every assertion is GL-independent (no pixel/screenshot
+ * comparisons) — it reads plain numbers off live Cesium entities and the
+ * app's own public module APIs, exactly like qa-cctv-v2's SERIALIZE_GEOM_SRC
+ * pattern.
+ *
+ * Three assertion groups (brief order):
+ *
+ *   1. CCTV ground correctness — for 5 London + 5 Austin + 3 SF cameras,
+ *      assert each record's placed mount ground reads finitely, then compare
+ *      its separately exposed `groundPriorM` against the
+ *      authoritative Re:Earth ellipsoidal value fetched through the app's
+ *      OWN `/api/terrain/heights` proxy (not a second upstream call — the
+ *      proxy IS the oracle here, matching Task 2/3's contract). Keeping the
+ *      prior separate is essential because Google-3D can legitimately refine
+ *      the rendered ground to the photogrammetric mesh while the immutable
+ *      Re:Earth prior remains the fallback/datum reference. The prior check is
+ *      `|groundPriorM - reearthEllipsoid| < 6m`. Google-3D after
+ *      the one-shot snap: London/Austin active-camera ground must fall in
+ *      the brief's bands (tileset-vs-DEM legitimately differs by building
+ *      height, so bands not exact-match).
+ *
+ *   2. Aircraft — sample >=10 live aircraft via the flights layer's public
+ *      API. `renderAltitudeM` isn't exposed as a named field on any public
+ *      method (only `flights.js`/`militaryFlights.js` module-private
+ *      `_flightData` carries `geoAltitudeM`/`renderAltitudeM` directly), so
+ *      this harness reconstructs both sides purely from public methods:
+ *        - render height: `getAllPositions()[i].altitudeM`, which is
+ *          `Cartographic.fromCartesian(billboard.position).height` — i.e.
+ *          exactly the height passed to `Cartesian3.fromDegrees(lon, lat,
+ *          renderAltitudeM)` at the placement site (flights.js ~:2100).
+ *        - aviation/baro height: `getNearby()`/`findByQuery()`'s
+ *          `altitudeM`, which is `info.altitude` (the UNTOUCHED sticky
+ *          barometric field — flights.js ~:2111) — this is the "geoAltM ??
+ *          baroAltM" input side, not the render output.
+ *      This is the brief's documented fallback ("if geo/baro fields aren't
+ *      exposed on the public state, assert the weaker but still-meaningful
+ *      under-terrain + finite/plausible checks") PLUS a same-process,
+ *      Node-side independent recomputation of `baroM + geoidHeight(lat,lon)`
+ *      via a direct import of `src/data/geoid.js` (a pure module, imported
+ *      the same way qa-cctv-v2.mjs imports `computeFrustumGeometry` from
+ *      cctv.js) — giving a real numeric cross-check without reaching into
+ *      the layer's private closure state.
+ *
+ *      Under-terrain detector fingerprint (tightened): a real datum-miss
+ *      renders an aircraft at the ~0m ellipsoidal SENTINEL (the pre-existing
+ *      "no data yet" default) while its actual terrain ground is nowhere
+ *      near 0 — that combination is unambiguous. A non-zero under-terrain
+ *      reading is NOT hard-failed: a legitimately climbing/descending
+ *      aircraft can transiently render close to real ground near an airport
+ *      (e.g. a climb-out a few dozen metres above a field that itself sits
+ *      well above sea level), which is correct behavior, not a bug. Those
+ *      ambiguous cases are recorded INCONCLUSIVE with the raw numbers
+ *      rather than FAILed.
+ *
+ *   3. Regime C re-resolve — switch the map stack to keyless OSM in-page via
+ *      `mapStackController.setStack('osm')`, assert
+ *      `viewer.terrainProvider` is NOT an `EllipsoidTerrainProvider`
+ *      (constructor-name check, matching qa-cctv-v2's "borrow statics off a
+ *      live instance's constructor" pattern — no `window.Cesium` global
+ *      exists), and that CCTV grounds re-resolve within one event cycle
+ *      (`gev:map-stack-changed` → cctv.js's regime re-arm — see its Task 5
+ *      handler) by serializing a camera's ground height before/after the
+ *      switch settles and asserting it moved OFF any old fabricated-prior
+ *      value.
+ *
+ * Upstream-dependent assertions (live Re:Earth `/api/terrain/heights`, live
+ * OpenSky aircraft) are marked INCONCLUSIVE — not FAIL — when the upstream
+ * is unreachable this run, mirroring qa-cctv-v2's tiles-timeout handling.
+ * GL-dependent tile settling (the Google-3D one-shot ground snap actually
+ * completing under headless SwiftShader) is likewise inconclusive-on-timeout.
+ *
+ * Run:  QA_BASE_URL=http://localhost:4300 node scripts/qa-height-datum.mjs
+ *
+ * Exit 0 = no hard failures. Non-zero = at least one hard FAIL (or harness error).
+ */
 
 import puppeteer from 'puppeteer';
 import fs from 'node:fs';
@@ -50,6 +136,15 @@ function record(name, ok, detail) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Waits for the scene's 3D tileset to report tilesLoaded===true. Copied from
+ * qa-cctv-v2.mjs (see its header comment for why this must be re-awaited
+ * fresh before each action that depends on a REAL ground sample, not
+ * reused from an earlier wait).
+ * @param {import('puppeteer').Page} page
+ * @param {number} [timeoutMs=15000]
+ * @returns {Promise<boolean>}
+ */
 function waitForTilesLoaded(page, timeoutMs = 15000) {
   return page.waitForFunction(
     () => {
@@ -67,6 +162,17 @@ function waitForTilesLoaded(page, timeoutMs = 15000) {
   ).then(() => true).catch(() => false);
 }
 
+/**
+ * Reads a camera's placed mount-point cartographic height off its
+ * `cctv-<id>-ray-tl` polyline entity (first position = the mount, per
+ * cctv.js `buildCoverageEntities`/`applyFrustumGeometry`), returns
+ * `{ mountAltM, groundM }` where `groundM = mountAltM - mountHeightM` — the
+ * SAME arithmetic cctv.js itself uses in reverse
+ * (`mountAlt = ground + mountHeightM` in `computeFrustumGeometry`).
+ * @param {import('puppeteer').Page} page
+ * @param {string} camId
+ * @returns {Promise<{mountAltM:number, mountHeightM:number, groundM:number}|null>}
+ */
 async function readCameraGround(page, camId) {
   return page.evaluate((id) => {
     const viewer = window.__godsEyeView.viewer;
@@ -76,6 +182,7 @@ async function readCameraGround(page, camId) {
     const positions = ent.polyline.positions.getValue(time);
     if (!Array.isArray(positions) || positions.length < 1) return null;
     const mount = positions[0];
+    // No window.Cesium global (qa-cctv-v2 precedent) — borrow Cartographic's
 
     const carto = viewer.scene.globe.ellipsoid.cartesianToCartographic(mount);
     const mountAltM = carto.height;
@@ -90,6 +197,16 @@ async function readCameraGround(page, camId) {
   }, camId);
 }
 
+/**
+ * Fetches the authoritative Re:Earth ellipsoidal ground height for a
+ * (lat, lon) pair through the APP'S OWN `/api/terrain/heights` proxy (the
+ * same oracle terrainHeights.js's `resolveEllipsoidalGround` uses) — this is
+ * the ground-truth reference for assertion group 1, fetched directly (not
+ * through in-page code) so a proxy hiccup can be told apart from an app bug.
+ * @param {number} lat
+ * @param {number} lon
+ * @returns {Promise<number|null>} ellipsoid height in metres, or null on failure.
+ */
 async function fetchReearthEllipsoid(lat, lon) {
   const url = `${APP_URL}/api/terrain/heights?points=${encodeURIComponent(`${lon.toFixed(5)},${lat.toFixed(5)}`)}`;
   try {
@@ -322,6 +439,8 @@ async function main() {
         const mod = window.__godsEyeView.dataManager.layers.get('flights').module;
         return mod.getAllPositions(60);
       });
+
+      // (a real Cartesian3 instance — no window.Cesium global available, so
 
       const nearbyList = await page.evaluate(() => {
         const mod = window.__godsEyeView.dataManager.layers.get('flights').module;

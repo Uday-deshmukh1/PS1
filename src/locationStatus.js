@@ -9,6 +9,21 @@ export function addressSegments(label) {
     .filter(Boolean);
 }
 
+/**
+ * Build the collapsed LOCATION mini-status lines.
+ *
+ * A preset city always wins: it is the curated record the camera was framed
+ * from, and its POI name is more useful than any address string. A searched
+ * label is used only when no preset city is active, which is exactly the state
+ * a free-text search leaves behind.
+ *
+ * @param {Object} [input]
+ * @param {{name: string, pois?: Array<{name: string}>}|null} [input.city]
+ *   Active preset city record, or null.
+ * @param {{name: string}|null} [input.currentPoi] - Currently framed preset POI.
+ * @param {string} [input.searchedLabel] - Geocoded `formatted_address`.
+ * @returns {{city: string, poi: string}} Line one and line two.
+ */
 export function locationMiniStatus({
   city = null,
   currentPoi = null,

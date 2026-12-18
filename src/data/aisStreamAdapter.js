@@ -11,6 +11,13 @@ const AUTH_TEXT = /(unauthoriz|unauthoris|forbidden|invalid\s*api[\s_-]*key|inva
 
 const RATE_TEXT = /(rate[\s_-]*limit|too\s*many\s*(requests|connections)|quota\s*exceeded|429)/i;
 
+/**
+ * Parse an HTTP `Retry-After` header into milliseconds.
+ * Accepts delta-seconds or an HTTP-date. Returns 0 when absent/unparseable.
+ * @param {string|number|undefined|null} raw
+ * @param {number} [nowMs] Wall-clock reference for the HTTP-date form.
+ * @returns {number}
+ */
 export function parseRetryAfterMs(raw, nowMs = Date.now()) {
   if (raw === null || raw === undefined) return 0;
   const text = String(raw).trim();
@@ -21,6 +28,17 @@ export function parseRetryAfterMs(raw, nowMs = Date.now()) {
   return 0;
 }
 
+/**
+ * Classify a transport or upstream failure.
+ *
+ * Only 'transport' may walk the fast backoff ladder. An auth rejection cannot
+ * be fixed by retrying, and a rate limit must honour the server's own pacing —
+ * treating either as a generic error is how a watchdog turns into a hammer.
+ *
+ * @param {{httpStatus?: number|string, message?: string,
+ *   retryAfterHeader?: string|number|null, nowMs?: number}} input
+ * @returns {{kind: string, message: string, retryAfterMs?: number}}
+ */
 export function classifyAisFailure(input = {}) {
   const text = String(input.message || '').trim();
   const fromHeader = () => parseRetryAfterMs(input.retryAfterHeader, input.nowMs);
@@ -50,6 +68,19 @@ export function classifyAisFailure(input = {}) {
   return { kind: 'transport', message: text || 'AISStream websocket error' };
 }
 
+/**
+ * Decode a frame to text WITHOUT suspending, or return null if that is
+ * impossible (only the Blob shape needs an await).
+ *
+ * This exists to keep the message pipeline synchronous for every shape `ws`
+ * actually delivers. An await inside the pipeline is a suspension point, and a
+ * 'close' event arriving in the same tick would otherwise overtake the frame —
+ * which for an auth error envelope means the rejection is dropped and the
+ * generic transport ladder runs instead.
+ *
+ * @param {*} data
+ * @returns {string|null}
+ */
 export function decodeAisFrameSync(data) {
   if (typeof data === 'string') return data;
   if (data instanceof ArrayBuffer) return new TextDecoder().decode(data);
@@ -66,6 +97,12 @@ export function decodeAisFrameSync(data) {
   return null;
 }
 
+/**
+ * Decode one websocket frame to text. Handles the String (built-in WebSocket),
+ * Buffer/TypedArray (ws), ArrayBuffer and Blob shapes.
+ * @param {*} data
+ * @returns {Promise<string>}
+ */
 export async function decodeAisFrame(data) {
   const sync = decodeAisFrameSync(data);
   if (sync !== null) return sync;
@@ -75,6 +112,13 @@ export async function decodeAisFrame(data) {
 
 export const AIS_MAX_FRAME_BYTES = 1_000_000;
 
+/**
+ * Approximate a frame's size without decoding it. String length is in code
+ * units rather than UTF-8 bytes, which only ever under-counts — fine for a
+ * rejection threshold.
+ * @param {*} data
+ * @returns {number}
+ */
 export function aisFrameByteLength(data) {
   if (typeof data === 'string') return data.length;
   if (data instanceof ArrayBuffer) return data.byteLength;
@@ -111,6 +155,12 @@ export const AIS_RECOGNIZED_MESSAGE_TYPES = Object.freeze(new Set([
   'StaticDataReport',
 ]));
 
+/**
+ * Resolve an envelope's MMSI, or null.
+ * @param {Object} envelope
+ * @param {Object} body
+ * @returns {string|null}
+ */
 export function aisEnvelopeMmsi(envelope, body = {}) {
   const metadata = envelope?.MetaData || envelope?.Metadata || {};
   const raw = metadata.MMSI ?? body.UserID ?? body.UserId ?? body.Mmsi;
@@ -119,6 +169,16 @@ export function aisEnvelopeMmsi(envelope, body = {}) {
   return text ? text : null;
 }
 
+/**
+ * Is this envelope real AIS traffic — the feed's only liveness proof?
+ *
+ * Requires a recognised MessageType, a body filed under that type, AND an
+ * MMSI. An envelope carrying nothing but an MMSI is not evidence the feed
+ * works: that is exactly the shape a malformed or synthetic frame takes.
+ *
+ * @param {Object} envelope
+ * @returns {boolean}
+ */
 export function isRecognizedAisEnvelope(envelope) {
   if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return false;
   const messageType = envelope.MessageType;
@@ -128,6 +188,12 @@ export function isRecognizedAisEnvelope(envelope) {
   return aisEnvelopeMmsi(envelope, body) !== null;
 }
 
+/**
+ * Parse a decoded frame into a classified envelope.
+ *
+ * @param {string} text
+ * @returns {{kind: 'malformed'}|{kind: 'error', message: string}|{kind: 'data', envelope: Object}}
+ */
 export function parseAisEnvelope(text) {
   let envelope;
   try {
@@ -142,6 +208,19 @@ export function parseAisEnvelope(text) {
   return { kind: 'data', envelope };
 }
 
+/**
+ * Create the AISStream transport adapter.
+ *
+ * @param {Object} options
+ * @param {(url: string) => Object} options.createSocket Socket factory.
+ * @param {() => string} options.resolveUrl Upstream URL, read per connect.
+ * @param {() => Object} options.buildSubscription Subscription payload.
+ * @param {(envelope: Object) => boolean} options.ingestEnvelope Returns true
+ *   only when the envelope was a real AIS record — the sole liveness proof.
+ * @param {{wall: function, mono: function}} [options.clock]
+ * @param {(message: string) => void} [options.warn]
+ * @returns {Object} adapter handle
+ */
 export function createAisStreamAdapter(options) {
   const {
     createSocket,
@@ -192,6 +271,11 @@ export function createAisStreamAdapter(options) {
     abort(socket, reason);
   }
 
+  /**
+   * Perform watchdog actions in order.
+   * @param {Object} owner Watchdog instance that produced the actions.
+   * @param {Array<Object>} actions
+   */
   function runActions(owner, actions) {
     for (const action of actions || []) {
       if (action.type === 'terminate') terminateGeneration(action.generation, action.reason);

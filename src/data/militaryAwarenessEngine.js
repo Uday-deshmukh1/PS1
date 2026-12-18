@@ -1,4 +1,4 @@
-
+/** Pure proximity helpers for Global Context. No capability modeling. */
 
 export const AWARENESS_RADIUS_M = 250000;
 export const AWARENESS_MAX_FLIGHT_SEARCH_RADIUS_M = 16000000;
@@ -8,6 +8,16 @@ export const AWARENESS_RELATIONSHIP = Object.freeze({
   UNKNOWN: 'UNKNOWN',
 });
 
+/**
+ * Search an expanding area synchronously, doubling the radius after each miss.
+ * The maximum covers the farthest possible Earth-surface chord while keeping
+ * an empty feed bounded.
+ *
+ * @template T
+ * @param {(radiusM: number) => T|null|undefined} search Search callback.
+ * @param {{initialRadiusM?: number, maxRadiusM?: number}} [options] Bounds.
+ * @returns {{candidate: T, radiusM: number}|null} First match and radius used.
+ */
 export function findByDoublingRadius(search, {
   initialRadiusM = AWARENESS_RADIUS_M,
   maxRadiusM = AWARENESS_MAX_FLIGHT_SEARCH_RADIUS_M,
@@ -26,6 +36,7 @@ export function findByDoublingRadius(search, {
   return null;
 }
 
+/** @param {number} meters @returns {string} */
 export function formatAwarenessDistance(meters) {
   if (!Number.isFinite(meters) || meters < 0) return '—';
   return meters < 1000 ? `${Math.round(meters)} m` : `${(meters / 1000).toFixed(meters < 10000 ? 1 : 0)} km`;
@@ -60,6 +71,13 @@ export function summarizeAwarenessCohort(items, { available = true, stale = fals
   };
 }
 
+/**
+ * Return selectable nearby targets in a stable, subject-first order.
+ * @param {Array<{id: string, summary?: {nearest?: Array<Object>}}>} cohorts Awareness cohorts.
+ * @param {{layerId?: string}|null} [subject] Current subject.
+ * @param {Iterable<string>} [visitedKeys] Previously visited layer/id keys.
+ * @returns {Array<{layerId: string, id: string, item: Object}>} Selectable targets.
+ */
 export function getAwarenessNavigationTargets(cohorts, subject = null, visitedKeys = []) {
   const visited = new Set(visitedKeys);
   const targets = [];

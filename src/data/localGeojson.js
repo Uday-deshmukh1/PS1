@@ -37,6 +37,12 @@ const DEFAULT_OVERLAY_HOST = Object.freeze({
   setVisible: setOverlaySourceVisible,
 });
 
+/**
+ * Build the owner-approved local-infrastructure card copy.
+ * @param {object} properties Unwrapped GeoJSON feature properties.
+ * @param {string} layerId Local layer id.
+ * @returns {{title:string,details:string[]}}
+ */
 export function localInfrastructureOverlayCopy(properties, layerId) {
   const props = unwrapProperties(properties) || {};
   const tags = props.tags || {};
@@ -76,6 +82,18 @@ export function localInfrastructureOverlayCopy(properties, layerId) {
   return { title, details };
 }
 
+/**
+ * Produce one normalized-contract input owned by a local infrastructure layer.
+ * The host revalidates the authoritative `source` value while normalizing it.
+ * @param {object} options
+ * @param {string} options.id Stable id within the source.
+ * @param {string} options.layerId Local layer id.
+ * @param {Cesium.Cartesian3} options.position Current stem-tip position.
+ * @param {object} options.properties Unwrapped feature properties.
+ * @param {number} options.priority Source-owned importance score.
+ * @param {string} options.accent Source accent color.
+ * @returns {object}
+ */
 export function createLocalInfrastructureOverlayEntry({
   id,
   layerId,
@@ -114,6 +132,20 @@ export function createLocalInfrastructureOverlayEntry({
   };
 }
 
+/**
+ * Retain a bounded screen-grid surplus for the host's final rectangle arbiter.
+ * Two deterministic contenders per legacy grid cell preserve the old density
+ * while giving the shared solver an alternative when the first card collides.
+ * @param {object[]} records Local stem/entry records.
+ * @param {object} options
+ * @param {number} options.maxEntries Legacy source cap.
+ * @param {number} options.gridPx Legacy screen grid size.
+ * @param {number} options.width Viewport width in CSS pixels.
+ * @param {number} options.height Viewport height in CSS pixels.
+ * @param {function(object):({x:number,y:number}|null)} options.project Projection callback.
+ * @param {number} [options.cohortLimit=Infinity] Host-safe materialization cap.
+ * @returns {object[]} Bounded overlay entries for shared-host arbitration.
+ */
 export function selectLocalInfrastructureOverlayCohort(records, {
   maxEntries,
   gridPx,
@@ -161,6 +193,13 @@ export function selectLocalInfrastructureOverlayCohort(records, {
   return candidates.map((record) => record.entry);
 }
 
+/**
+ * Bind a local layer's visibility and entry lifecycle to the shared host.
+ * @param {object} options
+ * @param {string} options.sourceId Local layer id.
+ * @param {object} [options.host] Test seam for the three host lifecycle calls.
+ * @returns {{show:function():void,publish:function(object[]):void,hide:function():void,destroy:function():void}}
+ */
 export function createLocalInfrastructureOverlayPublisher({
   sourceId,
   host = DEFAULT_OVERLAY_HOST,
@@ -203,6 +242,17 @@ export function createLocalInfrastructureOverlayPublisher({
   };
 }
 
+/**
+ * Reduce a bundled-dataset load failure to one short, honest stats string.
+ *
+ * These layers ship their data with the build, so a failure means the asset
+ * is missing (404 / bad path) or corrupt — never "the network is slow". Both
+ * must reach the user's chip; the raw parser message is console-only because
+ * a truncated JSON blob is not a status line.
+ *
+ * @param {Error|{name?:string, message?:string}|null|undefined} error - The thrown load failure.
+ * @returns {string} Short reason for getStats().error.
+ */
 export function localDatasetError(error) {
   if (error?.name === 'SyntaxError') return 'dataset is malformed';
   const message = String(error?.message || '').trim();
@@ -227,9 +277,9 @@ export function createLocalGeoJsonLayer({
   let _enabled = false;
   let _clickHandler = null;
   let _count = 0;
-
+  /** @type {number|null} Timestamp of the last successful dataset load. */
   let _lastUpdate = null;
-
+  /** @type {string|null} Short reason the bundled dataset failed to load. */
   let _error = null;
   let _preRenderRemover = null;
   let _cameraMoveEndRemover = null;
@@ -243,6 +293,23 @@ export function createLocalGeoJsonLayer({
 
   let _lastGroundSampleCapability = null;
 
+  /**
+   * Coalesced one-shot: ask the governor for a frame once the retry window
+   * has elapsed, so the preRender ground-sample retry actually runs while the
+   * camera is parked. One timer for the whole layer (not per record) — the
+   * retry pass walks every record anyway. (perf rebase 2026-08-17)
+   *
+   * Two gates keep this from becoming an idle leak (review round 2):
+   *   - CAPABILITY: without `scene.sampleHeightSupported` the sample can never
+   *     succeed, so a timer here would re-arm on every requested frame,
+   *     forever. Records simply stay at ellipsoid height — exactly the
+   *     pre-perf keyless behavior.
+   *   - BUDGET: sampling can be supported and still keep failing (no sampleable
+   *     surface yet/ever). Give up after GROUND_SAMPLE_MAX_ARMED_RETRIES
+   *     consecutive arms; free camera-motion frames still retry.
+   * @param {Cesium.Viewer} viewer
+   * @returns {void}
+   */
   function scheduleGroundRetryRender(viewer) {
     if (_groundRetryTimer || !_enabled) return;
     if (!viewer?.scene?.sampleHeightSupported) return;
@@ -302,6 +369,12 @@ export function createLocalGeoJsonLayer({
 
     },
 
+    /**
+     * @returns {{count:number, lastUpdate:number|null, error:string|null}}
+     *   A dead layer must be distinguishable from an empty one: a failed load
+     *   surfaces `error` (manager chip → UNAVAILABLE) instead of reporting a
+     *   silent zero count as nominal.
+     */
     getStats: () => {
       return { count: _count, lastUpdate: _lastUpdate, error: _error };
     },
@@ -457,6 +530,7 @@ export function createLocalGeoJsonLayer({
           console.error(`Failed to load ${id}:`, e);
         }
 
+        // 2. Install native global click handler
         if (!_clickHandler) {
           _clickHandler = screenSpaceEventHandlerFactory(viewer.scene.canvas);
           _clickHandler.setInputAction((click) => {

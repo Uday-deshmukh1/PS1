@@ -5,6 +5,11 @@ export function keySetupChipLabel(status) {
   return missing > 0 ? `POWER UP · ${missing} ${missing === 1 ? 'KEY' : 'KEYS'} WAITING` : 'POWERED UP';
 }
 
+/**
+ * Collect a POST body from field descriptors — pure, exported for tests.
+ * @param {Array<{envVar: string, value: string}>} fields
+ * @returns {Record<string, string>} non-empty trimmed values only
+ */
 export function collectKeyUpdates(fields) {
   const updates = {};
   for (const field of fields || []) {
@@ -14,6 +19,15 @@ export function collectKeyUpdates(fields) {
   return updates;
 }
 
+/**
+ * After the FIRST Google key lands, the restart's reload should boot the
+ * photoreal default — not faithfully restore the auto-selected keyless OSM
+ * basemap from the URL's live share hash. Strips only `map=osm`: a stack under
+ * any other name was chosen or shared on purpose and survives, and so does
+ * everything else in the hash (camera, style, layers). Pure, exported for tests.
+ * @param {string} hash Location hash without the leading '#'.
+ * @returns {string|null} The rewritten hash, or null when there is nothing to strip.
+ */
 export function stripKeylessBasemapFromHash(hash) {
   if (!hash) return null;
   try {

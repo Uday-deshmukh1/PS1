@@ -8,6 +8,20 @@ const PARALLEL_EPS = 1e-6;
 
 const scratchW = new Cesium.Cartesian3();
 
+/**
+ * Parameter t (metres) along an axis line of the point on that axis closest
+ * to a mouse ray. Both directions must be normalized.
+ *
+ * Minimizing |(rayOrigin + s·rayDir) − (axisOrigin + t·axisDir)|² gives
+ *   t = (e − b·d) / (1 − b²)   with b = rayDir·axisDir, w = rayOrigin − axisOrigin,
+ *                                    d = rayDir·w,      e = axisDir·w.
+ *
+ * @param {Cesium.Cartesian3} rayOrigin
+ * @param {Cesium.Cartesian3} rayDir - Unit.
+ * @param {Cesium.Cartesian3} axisOrigin
+ * @param {Cesium.Cartesian3} axisDir - Unit.
+ * @returns {number|null} Axis parameter in metres, or null when near-parallel.
+ */
 export function closestParamOnAxis(rayOrigin, rayDir, axisOrigin, axisDir) {
   const b = Cesium.Cartesian3.dot(rayDir, axisDir);
   const denom = 1 - b * b;
@@ -18,6 +32,15 @@ export function closestParamOnAxis(rayOrigin, rayDir, axisOrigin, axisDir) {
   return (e - b * d) / denom;
 }
 
+/**
+ * Intersects a mouse ray with a plane, refusing grazing configurations
+ * (|rayDir·normal| < 0.08) and hits behind the ray origin.
+ * @param {Cesium.Cartesian3} rayOrigin
+ * @param {Cesium.Cartesian3} rayDir - Unit.
+ * @param {Cesium.Cartesian3} planeOrigin
+ * @param {Cesium.Cartesian3} planeNormal - Unit.
+ * @returns {Cesium.Cartesian3|null} Hit point (new instance), or null.
+ */
 export function rayPlaneIntersect(rayOrigin, rayDir, planeOrigin, planeNormal) {
   const denom = Cesium.Cartesian3.dot(rayDir, planeNormal);
   if (Math.abs(denom) < GRAZING_DOT_MIN) return null;
@@ -28,11 +51,26 @@ export function rayPlaneIntersect(rayOrigin, rayDir, planeOrigin, planeNormal) {
   return Cesium.Cartesian3.add(rayOrigin, hit, hit);
 }
 
+/**
+ * Angle (radians, atan2 convention) of a point around a ring center in the
+ * plane spanned by two orthonormal basis vectors.
+ * @param {Cesium.Cartesian3} hitPoint - Point on/near the ring plane.
+ * @param {Cesium.Cartesian3} center - Ring center.
+ * @param {Cesium.Cartesian3} basisA - In-plane unit vector (angle 0).
+ * @param {Cesium.Cartesian3} basisB - In-plane unit vector (angle +90°).
+ * @returns {number} Angle in (−π, π].
+ */
 export function ringAngle(hitPoint, center, basisA, basisB) {
   const v = Cesium.Cartesian3.subtract(hitPoint, center, scratchW);
   return Math.atan2(Cesium.Cartesian3.dot(v, basisB), Cesium.Cartesian3.dot(v, basisA));
 }
 
+/**
+ * Shortest signed angular delta from → to, wrap-safe.
+ * @param {number} fromRad
+ * @param {number} toRad
+ * @returns {number} Delta in (−π, π].
+ */
 export function signedAngleDelta(fromRad, toRad) {
   const twoPi = 2 * Math.PI;
   let delta = (toRad - fromRad) % twoPi;
@@ -61,6 +99,11 @@ const COLOR_HANDLE = Cesium.Color.fromCssColorString('#ffd97a');
 const toRadians = (deg) => (deg * Math.PI) / 180;
 const toDeg = (rad) => (rad * 180) / Math.PI;
 
+/**
+ * Local ENU unit axes at an ECEF position.
+ * @param {Cesium.Cartesian3} position
+ * @returns {{east: Cesium.Cartesian3, north: Cesium.Cartesian3, up: Cesium.Cartesian3}}
+ */
 function enuAxes(position) {
   const frame = Cesium.Transforms.eastNorthUpToFixedFrame(position);
   const rot = Cesium.Matrix4.getMatrix3(frame, new Cesium.Matrix3());
@@ -77,6 +120,13 @@ function combine2(a, sa, b, sb) {
   return Cesium.Cartesian3.add(out, t, out);
 }
 
+/**
+ * View-frame unit vectors for a pose within a local ENU frame: horizontal
+ * forward, viewer-right, and the full pitched view axis.
+ * @param {number} headingDeg - Compass heading (0 = north, +east).
+ * @param {number} pitchDeg - Elevation (+up).
+ * @param {{east, north, up}} axes - ENU axes at the mount.
+ */
 function viewAxesFor(headingDeg, pitchDeg, axes) {
   const h = toRadians(headingDeg);
   const p = toRadians(pitchDeg);
@@ -96,6 +146,26 @@ function ringPositions(center, radius, basisA, basisB) {
   return positions;
 }
 
+/**
+ * Creates the calibration gizmo controller (design §3c). Renders grab-able
+ * handles for the ACTIVE camera's 7 calibration DOF and turns pointer drags
+ * into calibration patches through a narrow callback interface — the gizmo
+ * never touches layer records/stores directly.
+ *
+ * @param {Object} deps
+ * @param {Cesium.Viewer} deps.viewer
+ * @param {function(): Object|null} deps.getActiveRecord - Returns the record
+ *   the gizmo should attach to, or null to hide (layer decides: enabled +
+ *   calibration mode + active camera).
+ * @param {function(Object, Object): void} deps.applyPatch - Transient
+ *   per-mousemove calibration patch (partial 7-field object, absolute offset
+ *   values) + the PINNED drag record it applies to.
+ * @param {function(Object): void} deps.endPatch - Commit-grade tail on drag
+ *   end, for the PINNED drag record.
+ * @returns {{setEnabled: function(boolean): void, refresh: function(): void,
+ *   destroy: function(): void, isDragging: function(): boolean,
+ *   isEnabled: function(): boolean}}
+ */
 export function createCalibrationGizmo({ viewer, getActiveRecord, applyPatch, endPatch }) {
   let enabled = false;
   let drag = null;
